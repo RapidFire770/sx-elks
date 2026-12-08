@@ -3,7 +3,9 @@
 #LOCALIP=10.0.2.15
 #GATEWAY=10.0.2.2
 #NETMASK=255.255.255.0
+# network: run nicinfo, put its ne0= line here, uncomment net=ne0
 #ne0=12,0x300,,0x80
+#net=ne0
 dmesg=1
 hma=kernel
 #xms=off
@@ -11,8 +13,10 @@ hma=kernel
 #console=ttyS0,19200 3
 # Book386 touchpad is a serial mouse on COM2
 MOUSE_PORT=/dev/ttyS1
-# external PS/2 mouse instead: run "setmouse ps2" (uncomments the next line)
+# desktop mouse: touchpad + PS/2 together by default.
+# setmouse both|touchpad|ps2 edits the two lines below
 #MOUSE_TYPE=ps2
+#MOUSE_PS2=none
 # flush the disk cache every 30 s (ELKS default: never), safer on power-off
 sync=30
 #DEBUG_PORT=none
