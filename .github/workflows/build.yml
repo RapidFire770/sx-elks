@@ -18,8 +18,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y texinfo libncurses5-dev libelf-dev ncompress nasm
 
-      - name: toolchain cache
-        uses: actions/cache@v4
+      - name: restore toolchain
+        id: cross
+        uses: actions/cache/restore@v4
+        with:
+          path: work/elks/cross
+          key: cross-${{ hashFiles('versions.env') }}
+
+      - name: toolchain
+        run: ./build.sh toolchain
+
+      # saved straight away, so a later failing step doesn't throw it away
+      - name: save toolchain
+        if: steps.cross.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
           path: work/elks/cross
           key: cross-${{ hashFiles('versions.env') }}

@@ -2,6 +2,7 @@
 # Build the SX-ELKS card image for the Book386.
 #
 #   ./build.sh            fetch upstream, build toolchain if needed, build image
+#   ./build.sh toolchain  fetch upstream and build the cross compiler only
 #   ./build.sh image      rebuild only the image (after editing overlay/ or src/)
 #
 # Output: out/sx-elks-hd64.img  (64 MB, one MINIX partition, CHS 130/16/63)
@@ -44,12 +45,14 @@ if [ "${1:-}" != image ]; then
         mkdir -p "$elks/cross"
         (cd "$elks" && tools/build.sh)
     fi
+    [ "${1:-}" = toolchain ] && exit 0
 fi
 
 cd "$elks"
 . ./env.sh
+make defconfig
 cp ibmpc-1440-nc.config .config
-make
+make all
 
 # Nano-X server, client library and demo apps (nxdsktop, nxterm, ...).
 # buildext.sh's microwindows step does a 'git pull'; build directly instead
