@@ -1,0 +1,159 @@
+--- viewer-orig/bmpview.c	2026-12-08 00:43:26.580796610 +0000
++++ viewer/bmpview.c	2026-12-08 00:43:26.610090151 +0000
+@@ -24,6 +24,7 @@
+ #include <unistd.h>
+ #include <stdint.h>
+ #include <signal.h>
++#include <termios.h>
+ 
+ #include "bmputils.h"
+ #include "graphics.h"
+@@ -33,14 +34,89 @@
+ 
+ uint16_t mode = 0;
+ 
+-void sig_handler(int signo)
++static struct termios saved_tty;
++static int tty_saved = 0;
++
++static void restore_tty(void)
+ {
+-	if (signo == SIGINT)
+-		printf("received SIGINT\n");
++	if (tty_saved)
++		tcsetattr(0, TCSANOW, &saved_tty);
++}
++
++/* Wait for a single key press. The terminal is in line mode by default,
++ * which made "press any key" really mean "press Enter". */
++static void wait_key(void)
++{
++	struct termios raw;
++	char c;
++
++	if (!isatty(0)) {
++		getchar();
++		return;
++	}
++	if (tcgetattr(0, &saved_tty) == 0) {
++		tty_saved = 1;
++		raw = saved_tty;
++		raw.c_lflag &= ~(ICANON | ECHO);
++		raw.c_cc[VMIN] = 1;
++		raw.c_cc[VTIME] = 0;
++		tcsetattr(0, TCSANOW, &raw);
++	}
++	read(0, &c, 1);
++	restore_tty();
++}
+ 
+-	// revert to mode in use when software was started
++void sig_handler(int signo)
++{
++	// revert to mode in use when software was started, then quit
+ 	if (mode)
+ 		set_mode(mode);
++	restore_tty();
++	if (signo == SIGINT)
++		printf("Interrupted.\n");
++	exit(1);
++}
++
++static uint16_t get16(const uint8_t *p) { return p[0] | (p[1] << 8); }
++
++/* Check the file is a BMP this viewer can draw, BEFORE leaving text mode.
++ * Returns NULL if it is fine, or a message saying what is wrong. */
++static const char *bmp_check(const char *filename)
++{
++	uint8_t h[54];
++	uint16_t dib, width, height, bpp, rle, colors;
++	FILE *fp = fopen(filename, "r");
++
++	if (!fp)
++		return "can't open file";
++	if (fread(h, 1, sizeof(h), fp) != sizeof(h)) {
++		fclose(fp);
++		return "file too short to be a BMP";
++	}
++	fclose(fp);
++	if (h[0] == 0xFF && h[1] == 0xD8)
++		return "this is a JPEG, use jpgview";
++	if (h[0] == 'P' && h[1] >= '1' && h[1] <= '6')
++		return "this is a PPM/PGM, use ppmview";
++	if (h[0] != 'B' || h[1] != 'M')
++		return "not a BMP file";
++	dib = get16(h + 14);
++	width = get16(h + 18);
++	height = get16(h + 22);
++	bpp = get16(h + 28);
++	rle = get16(h + 30);
++	colors = get16(h + 46);
++	if (get16(h + 16) || dib < 40)
++		return "unsupported BMP header (old OS/2 format)";
++	if (get16(h + 20) || get16(h + 24) || width == 0 || height == 0 || width > 2048 || height > 2048)
++		return "unsupported image size (top-down or over 2048 pixels)";
++	if (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 24)
++		return "unsupported colour depth (only 1, 4, 8 and 24 bit)";
++	if (get16(h + 32) || !(rle == 0 || (rle == 1 && bpp == 8) || (rle == 2 && bpp == 4)))
++		return "unsupported compression";
++	if (get16(h + 48) || colors > 256)
++		return "bad palette size";
++	return NULL;
+ }
+ 
+ int bmp_load_and_display(const char *filename, int graph_mode)
+@@ -58,7 +134,10 @@
+ 
+ 	FILE *fp = fopen(filename, "r");
+ 	if (!fp)
++	{
+ 		fprintf(stderr, "Error. Could not open file.\n");
++		return -1;
++	}
+ 
+ 		//Read header
+ 	fread(&header, 1, 2, fp);
+@@ -169,6 +248,13 @@
+ 	if (parse_args(argc, argv, &filename, &mode_wanted))
+ 		return EXIT_FAILURE;
+ 
++	const char *err = bmp_check(filename);
++	if (err)
++	{
++		fprintf(stderr, "bmpview: %s: %s\n", filename, err);
++		return EXIT_FAILURE;
++	}
++
+ 	mode = get_mode();
+ 
+ 	if (signal(SIGINT, sig_handler) == SIG_ERR)
+@@ -179,7 +265,7 @@
+ 	printf("Selected Graphics Mode:    \"0x%hx\"\n\n", mode_wanted);
+ 	printf("Press any key to diplay the image.\n");
+ 	printf("Then press any key to exit!\n");
+-	getchar();
++	wait_key();
+ 
+ 	set_mode(mode_wanted);
+ 
+@@ -205,7 +291,7 @@
+ 	}
+ #endif
+ 
+-	getchar();
++	wait_key();
+ 	set_mode(mode);
+ 
+ 	if (ret != 0)
+--- viewer-orig/bmputils.c	2026-12-08 00:43:26.580771745 +0000
++++ viewer/bmputils.c	2026-12-08 00:43:26.610480309 +0000
+@@ -42,7 +42,8 @@
+     while (ypos < height && xpos <= width)
+     {
+         // uint16_t y_offset = ypos * width;
+-        fread(count_val, 1, 2, fp);
++        if (fread(count_val, 1, 2, fp) != 2)
++            break;  // truncated file: stop instead of looping forever
+         // Count + Color - record
+         if (count_val[0] != 0)
+         {

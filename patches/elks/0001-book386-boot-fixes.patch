@@ -1,0 +1,66 @@
+Book386 boot fixes (tested on ELKS 0.9.2 in QEMU by the bug-fix thread):
+- rc.sys: delete a stale /tmp/nxsock at boot, so the desktop always starts
+- mount.cfg: fsck -a on the root at boot; mount the FAT32 data partition /dev/cfa2 on /data
+- Make.image: run $(SX_POST_INSTALL) on the root tree after apps are installed
+
+diff --git a/elkscmd/rootfs_template/etc/mount.cfg b/elkscmd/rootfs_template/etc/mount.cfg
+index 1804cae..ff6fbcc 100644
+--- a/elkscmd/rootfs_template/etc/mount.cfg
++++ b/elkscmd/rootfs_template/etc/mount.cfg
+@@ -5,7 +5,7 @@
+ #
+ #set -x
+ 
+-fsck="fsck -r"
++fsck="fsck -a"   # Book386: automatic repair, no questions at boot
+ 
+ # check a mounted filesystem
+ check_mounted_filesystem()
+@@ -39,7 +39,7 @@ fstype()
+ #echo /dev/hda is a $a filesystem
+ 
+ # check MINIX root filesystem
+-#check_mounted_filesystem $ROOTDEV /
++check_mounted_filesystem $ROOTDEV /
+ 
+ # mount floppy B (MINIX or FAT)
+ #check_filesystem /dev/fd1
+@@ -57,3 +57,9 @@ fstype()
+ #mount /dev/hda3 /mnt3
+ #mkdir -p /mnt4 || true
+ #mount /dev/hda4 /mnt4
++
++# SX-ELKS: FAT32 data partition on the rest of the CF card (expand-card.sh).
++# Uses the direct CF driver (cfa), which reaches past the BIOS 504 MB limit.
++if mount /dev/cfa2 /data 2>/dev/null; then
++	echo "Mounted /dev/cfa2 on /data"
++fi
+diff --git a/elkscmd/rootfs_template/etc/rc.sys b/elkscmd/rootfs_template/etc/rc.sys
+index 50bce8d..2f1e2c0 100644
+--- a/elkscmd/rootfs_template/etc/rc.sys
++++ b/elkscmd/rootfs_template/etc/rc.sys
+@@ -15,6 +15,10 @@ if test -f /etc/mount.cfg; then
+ 	source /etc/mount.cfg
+ fi
+ 
++# Book386: a crash or forced power-off leaves the Nano-X socket behind,
++# and nxstart then silently refuses to start the desktop
++rm -f /tmp/nxsock
++
+ #
+ # start networking
+ #
+diff --git a/image/Make.image b/image/Make.image
+index 852e727..8f6f916 100644
+--- a/image/Make.image
++++ b/image/Make.image
+@@ -47,6 +47,9 @@ template:
+ 	-chmod 777 $(DESTDIR)/tmp
+ 	find $(DESTDIR) -name .keep -delete
+ 	$(MAKE) -C $(ELKSCMD_DIR) -f Make.install install "CONFIG=$(CONFIG)"
++ifdef SX_POST_INSTALL
++	$(SX_POST_INSTALL) $(DESTDIR)
++endif
+ 	-chmod 1755 $(DESTDIR)/bin/romprg
+ ifdef CONFIG_APPS_360K
+ 	-rm $(DESTDIR)/etc/hosts

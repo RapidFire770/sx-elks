@@ -1,0 +1,17 @@
+#!/bin/sh
+# setmouse ps2|touchpad - choose the mouse the Nano-X desktop uses.
+# Saves the choice in /bootopts; it applies from the next boot.
+case "$1" in
+ps2)      line='MOUSE_TYPE=ps2'  now='export MOUSE_TYPE=ps2' ;;
+touchpad) line='#MOUSE_TYPE=ps2' now='unset MOUSE_TYPE' ;;
+*)        echo "usage: setmouse ps2|touchpad"; exit 1 ;;
+esac
+grep MOUSE_TYPE=ps2 /bootopts > /dev/null || {
+    echo "no MOUSE_TYPE line in /bootopts"; exit 1
+}
+sed "s/^#*MOUSE_TYPE=ps2.*/$line/" /bootopts > /tmp/bootopts.new
+cp /tmp/bootopts.new /bootopts
+rm /tmp/bootopts.new
+sync
+echo "Mouse set to $1 from the next boot."
+echo "To switch now, type:  $now"
