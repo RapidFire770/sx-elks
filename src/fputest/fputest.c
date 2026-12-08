@@ -20,14 +20,27 @@
 
 typedef unsigned short u16;
 
+/*
+ * The ELKS assembler accepts only 8086 instructions by default. Each asm
+ * block switches on 387 instructions for itself and switches back after,
+ * so the compiler's own code is still assembled for the 8086.
+ */
+#ifdef __ia16__
+#define FPU_ON  ".arch i386\n\t.arch .387\n\t"
+#define FPU_OFF "\n\t.arch i8086"
+#else                   /* host build, for checking the logic */
+#define FPU_ON  ""
+#define FPU_OFF ""
+#endif
+
 static int detect(void)
 {
     u16 sw = 0x5a5a, cw = 0x5a5a;
 
-    __asm__ volatile ("fninit\n\tfnstsw %0" : "=m" (sw));
+    __asm__ volatile (FPU_ON "fninit\n\tfnstsw %0" FPU_OFF : "=m" (sw));
     if ((sw & 0xff) != 0)
         return 0;
-    __asm__ volatile ("fnstcw %0" : "=m" (cw));
+    __asm__ volatile (FPU_ON "fnstcw %0" FPU_OFF : "=m" (cw));
     return (cw & 0x103f) == 0x003f;
 }
 
@@ -36,8 +49,7 @@ static int is_387(void)
 {
     u16 sw;
 
-    __asm__ volatile (
-        "finit\n\t"
+    __asm__ volatile (FPU_ON "finit\n\t"
         "fld1\n\t"
         "fldz\n\t"
         "fdivrp %%st, %%st(1)\n\t"   /* st0 = 1/0 = +inf */
@@ -46,7 +58,7 @@ static int is_387(void)
         "fcompp\n\t"
         "fstsw %0\n\t"
         "fwait"
-        : "=m" (sw));
+        FPU_OFF : "=m" (sw));
     /* C3 set means equal */
     return !(sw & 0x4000);
 }
@@ -54,27 +66,27 @@ static int is_387(void)
 /* each test leaves one double, stored as 4 words, compared bit for bit */
 static void run_sqrt2(u16 r[4])
 {
-    __asm__ volatile ("finit\n\tfld1\n\tfadd %%st(0), %%st\n\tfsqrt\n\tfstpl %0\n\tfwait"
-                      : "=m" (*(u16 (*)[4])r));
+    __asm__ volatile (FPU_ON "finit\n\tfld1\n\tfadd %%st(0), %%st\n\tfsqrt\n\tfstpl %0\n\tfwait"
+                      FPU_OFF : "=m" (*(u16 (*)[4])r));
 }
 
 static void run_pi(u16 r[4])
 {
-    __asm__ volatile ("finit\n\tfldpi\n\tfstpl %0\n\tfwait"
-                      : "=m" (*(u16 (*)[4])r));
+    __asm__ volatile (FPU_ON "finit\n\tfldpi\n\tfstpl %0\n\tfwait"
+                      FPU_OFF : "=m" (*(u16 (*)[4])r));
 }
 
 static void run_div(u16 r[4])          /* 1/3 */
 {
     static const u16 three = 3;
-    __asm__ volatile ("finit\n\tfld1\n\tfidivs %1\n\tfstpl %0\n\tfwait"
-                      : "=m" (*(u16 (*)[4])r) : "m" (three));
+    __asm__ volatile (FPU_ON "finit\n\tfld1\n\tfidivs %1\n\tfstpl %0\n\tfwait"
+                      FPU_OFF : "=m" (*(u16 (*)[4])r) : "m" (three));
 }
 
 static void run_sin(u16 r[4])          /* sin(1), 387-only instruction */
 {
-    __asm__ volatile ("finit\n\tfld1\n\tfsin\n\tfstpl %0\n\tfwait"
-                      : "=m" (*(u16 (*)[4])r));
+    __asm__ volatile (FPU_ON "finit\n\tfld1\n\tfsin\n\tfstpl %0\n\tfwait"
+                      FPU_OFF : "=m" (*(u16 (*)[4])r));
 }
 
 struct test {
