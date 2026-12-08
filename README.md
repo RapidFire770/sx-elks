@@ -10,7 +10,7 @@ SX-ELKS is a set of patches, configuration and programs on top of
 [Microwindows/Nano-X](https://github.com/ghaerr/microwindows), pinned to
 known commits in `versions.env`.
 
-Status: phase 0, setting up the build. Nothing here has been built yet.
+Status: phase 0. Nightly images build in GitHub Actions and boot on the Book386.
 
 ## Getting an image
 
@@ -49,6 +49,7 @@ The image lands in `out/`.
 | `tools/post-install.sh` | puts `overlay/` into the root tree during the image build |
 | `tests/qemu-harness.py` | boots an image headless in QEMU, types keys, takes screenshots |
 | `tools/fetch-image.sh` | download the nightly image into the 86Box VM |
+| `tools/elks-remote.py` | run commands on / copy files to a networked SX-ELKS machine (telnet + FTP) |
 | `tools/expand-card.sh` | add a FAT32 data partition (mounted on `/data`) to the rest of a written CF card |
 | `patches/elks-viewer/` | bmpview fix, for when the OpenWatcom image viewers are added to the build |
 
@@ -57,12 +58,50 @@ The image lands in `out/`.
 - The desktop always starts: a stale `/tmp/nxsock` left by a crash is deleted at boot.
 - `shutdown`, `reboot` and `poweroff` close the desktop first, so the screen returns to text mode.
 - The root filesystem is checked and repaired at boot (`fsck -a`), and the disk cache is flushed every 30 s.
-- `setmouse ps2` or `setmouse touchpad` picks the mouse for the desktop.
+- Ctrl+A closes the desktop and returns to the shell, whatever the mouse is doing.
+- The touchpad (COM2) and an external PS/2 mouse work at the same time.
+  `setmouse touchpad` or `setmouse ps2` limits the desktop to one of them;
+  `setmouse both` goes back to the default. If no mouse can be opened the
+  desktop still starts, keyboard only.
+- The PS/2 mouse driver waits long enough for a real keyboard controller
+  (it was only tested on emulators upstream). `dmesg | grep psaux` shows
+  whether the mouse answered.
 
 ## Programs
 
 - `fputest`: checks whether a 287/387 coprocessor is present and gives
   correct results. Run `fputest` from the shell; it prints PASS or FAIL.
+
+- `nicinfo`: finds the RTL8019AS network chip and prints its I/O port, IRQ
+  and MAC address, plus the `ne0=` line for `/bootopts`. Warns if the IRQ
+  clashes with the touchpad (3) or the PS/2 mouse (12).
+
+## Network and remote access
+
+The Book386 has an RTL8019AS (NE2000) on its RJ45 port. ELKS drives it as
+`ne0` and runs `telnetd` and `ftpd` when networking starts. There is no ssh,
+so keep it on a trusted home network and give root a password (`passwd`).
+
+1. Plug in the cable and boot. Run `nicinfo`.
+2. Put its `ne0=` line in `/bootopts` (`vi /bootopts`) and uncomment
+   `net=ne0`, or start by hand with `net start ne0`. DHCP is used unless
+   `LOCALIP=` is set.
+3. `ifconfig` shows the address the router gave it.
+
+ELKS's ne0 defaults to IRQ 12, the same as the PS/2 mouse. If `nicinfo`
+says the chip is on IRQ 12, run `setmouse touchpad` so the desktop leaves
+IRQ 12 to the network.
+
+From another machine on the network, `tools/elks-remote.py` logs in over
+telnet and runs commands, and copies files with FTP:
+
+```sh
+tools/elks-remote.py 192.168.1.50 run 'dmesg | tail' 'nicinfo'
+tools/elks-remote.py 192.168.1.50 put myprog /root/myprog
+tools/elks-remote.py 192.168.1.50 get /bootopts bootopts.txt
+```
+
+Set `ELKS_PASS` if root has a password.
 
 ## License
 

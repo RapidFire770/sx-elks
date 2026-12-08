@@ -1,0 +1,247 @@
+Nano-X on ELKS: touchpad and PS/2 mouse together, never refuse to start
+
+- With a serial mouse (the Book386 touchpad on COM2), also open /dev/psaux
+  and read both; the server selects on both fds. MOUSE_PS2=none turns the
+  PS/2 side off (e.g. to leave IRQ 12 to the network chip).
+- If the serial mouse can't be opened, use the PS/2 mouse alone; if no
+  mouse opens at all, run without a mouse instead of failing, so the
+  desktop still comes up and Ctrl+A still quits it.
+- PS/2 parsing: reject headers with overflow bits (also drops stray
+  0xFA ACK / 0xAA bytes, which used to look like a right click) and use
+  the 9-bit sign from the header.
+
+diff --git a/src/drivers/mou_ser.c b/src/drivers/mou_ser.c
+index ff9f949..aae8cad 100644
+--- a/src/drivers/mou_ser.c
++++ b/src/drivers/mou_ser.c
+@@ -96,6 +96,7 @@ static int		state;		/* IDLE, XSET, ... */
+ static int		wheel_release;	/* clear synthetic buttons after a burst */
+ static int		wheel_ticks;	/* bounded extra detents from a single report */
+ static int		buttons;	/* current mouse buttons pressed*/
++static int		ps2hdr;		/* PS/2 packet header byte */
+ static int		availbuttons;	/* which buttons are available */
+ static MWCOORD		xd;		/* change in x */
+ static MWCOORD		yd;		/* change in y */
+@@ -117,6 +118,23 @@ static int		(*parse)();	/* parse routine */
+ #define PS2_MAX_BYTES  4            /* max read() w/o storing excess mouse data */
+ int max_bytes = MS_MAX_BYTES;
+ 
++#if ELKS
++/*
++ * SX-ELKS: use a PS/2 mouse on /dev/psaux at the same time as the
++ * serial mouse (the Book386 touchpad is a serial mouse on COM2).
++ * The server adds mou_ps2_fd to its select() set. MOUSE_PS2=none
++ * turns this off. If the serial mouse can't be opened, the PS/2
++ * mouse is used alone; if neither opens, the server runs without
++ * a mouse rather than refusing to start (Ctrl+A still quits).
++ */
++int		mou_ps2_fd = -1;	/* second mouse, or -1 */
++static int	ps2_state;		/* bytes of current packet seen */
++static int	ps2_buttons;		/* MWBUTTON_ bits from PS/2 mouse */
++static int	ps2_hdr, ps2_dx;
++static int	ser_buttons;		/* MWBUTTON_ bits from serial mouse */
++static int	ParsePS2Packet(int byte, MWCOORD *dx, MWCOORD *dy);
++#endif
++
+ /* local routines*/
+ static int  	MOU_Open(MOUSEDEVICE *pmd);
+ static void 	MOU_Close(void);
+@@ -206,9 +224,48 @@ MOU_Open(MOUSEDEVICE *pmd)
+ 			EPRINTF("Mouse port %s already in use.\n", port);
+ 		else
+ 			EPRINTF("No %s mouse found on port %s (error %d).\n", type, port, errno);
++#if ELKS
++		if (parse != ParsePS2) {
++			/* serial mouse failed: try the PS/2 mouse alone */
++			char *p2 = getenv("MOUSE_PS2");
++			if (!p2 || strcmp(p2, "none")) {
++				EPRINTF("Trying PS/2 mouse on %s\n", MOUSE_PS2);
++				mouse_fd = open(MOUSE_PS2, O_RDONLY | O_EXCL | O_NOCTTY | O_NONBLOCK);
++			}
++			if (mouse_fd >= 0) {
++				type = "ps2";
++				left = PS2_LEFT_BUTTON;
++				right = PS2_RIGHT_BUTTON;
++				middle = 0;
++				parse = ParsePS2;
++				max_bytes = PS2_MAX_BYTES;
++				goto opened;
++			}
++		}
++		/* keep the desktop usable from the keyboard (Ctrl+A quits) */
++		EPRINTF("No mouse found, starting without a mouse.\n");
++		mouse_fd = -2;
++		return -2;
++#else
+ 		EPRINTF("Mouse not detected, use export MOUSE_PORT=/dev/... or =none.\n");
+  		return DRIVER_FAIL;
++#endif
++	}
++#if ELKS
++	/* serial mouse is open: also listen to a PS/2 mouse if there is one */
++	if (parse != ParsePS2) {
++		char *p2 = getenv("MOUSE_PS2");
++		if (!p2 || strcmp(p2, "none")) {
++			mou_ps2_fd = open(MOUSE_PS2, O_RDONLY | O_EXCL | O_NOCTTY | O_NONBLOCK);
++			if (mou_ps2_fd >= 0)
++				EPRINTF("Also using PS/2 mouse on %s\n", MOUSE_PS2);
++			else
++				EPRINTF("No PS/2 mouse port (error %d)\n", errno);
++		}
+ 	}
++opened:
++	ps2_state = ps2_buttons = ser_buttons = 0;
++#endif
+ 
+ 	/*
+ 	 * Note we don't check success for the tcget/setattr calls,
+@@ -287,6 +344,11 @@ MOU_Close(void)
+ 	if (mouse_fd > 0)
+ 		close(mouse_fd);
+ 	mouse_fd = -1;
++#if ELKS
++	if (mou_ps2_fd >= 0)
++		close(mou_ps2_fd);
++	mou_ps2_fd = -1;
++#endif
+ }
+ 
+ /*
+@@ -326,6 +388,20 @@ MOU_Read(MWCOORD *dx, MWCOORD *dy, MWCOORD *dz, int *bptr)
+ 		*dx = *dy = *dz = 0;
+ 		goto report;
+ 	}
++#if ELKS
++	if (mou_ps2_fd >= 0) {
++		unsigned char c;
++		while (read(mou_ps2_fd, &c, 1) == 1) {
++			if (ParsePS2Packet(c, dx, dy)) {
++				*dz = 0;
++				*bptr = ps2_buttons | ser_buttons;
++				return MOUSE_RELPOS;
++			}
++		}
++	}
++	if (mouse_fd < 0)
++		return MOUSE_NODATA;
++#endif
+ read_more:
+ 
+ 	/*
+@@ -383,6 +459,10 @@ report:
+ 				b |= MWBUTTON_SCROLLUP;
+ 				wheel_release = !++wheel_ticks;
+ 			}
++#if ELKS
++			ser_buttons = b & (MWBUTTON_L | MWBUTTON_R | MWBUTTON_M);
++			b |= ps2_buttons;
++#endif
+ 			*bptr = b;
+ #if SLOW_CPU
+ {
+@@ -523,30 +603,56 @@ ParsePS2(int byte)
+ {
+ 	switch (state) {
+ 		case IDLE:
+-			if (byte & PS2_CTRL_BYTE) {
++			/* bit 3 is always set in a header; bits 6-7 (overflow)
++			 * set means a bad packet or a stray 0xFA ACK / 0xAA reset */
++			if ((byte & PS2_CTRL_BYTE) && !(byte & 0xc0)) {
+ 				buttons = byte & 
+ 					(PS2_LEFT_BUTTON|PS2_RIGHT_BUTTON);
++				ps2hdr = byte;		/* keep the sign bits */
+ 				state = XSET;
+ 			}
+ 			break;
+ 
+ 		case XSET:
+-			if(byte > 127)
+-				byte -= 256;
+-			xd = byte;
++			xd = (ps2hdr & 0x10)? byte - 256: byte;
+ 			state = YSET;
+ 			break;
+ 
+ 		case YSET:
+-			if(byte > 127)
+-				byte -= 256;
+-			yd = -byte;
++			yd = (ps2hdr & 0x20)? byte - 256: byte;
++			yd = -yd;
+ 			state = IDLE;
+ 			return 1;
+ 	}
+ 	return 0;
+ }
+ 
++#if ELKS
++/* PS/2 packets from the second mouse, parsed separately from the serial one */
++static int
++ParsePS2Packet(int byte, MWCOORD *dx, MWCOORD *dy)
++{
++	switch (ps2_state) {
++	case 0:
++		if ((byte & PS2_CTRL_BYTE) && !(byte & 0xc0)) {
++			ps2_hdr = byte;
++			ps2_state = 1;
++		}
++		return 0;
++	case 1:
++		ps2_dx = (ps2_hdr & 0x10)? byte - 256: byte;
++		ps2_state = 2;
++		return 0;
++	}
++	ps2_state = 0;
++	*dx = ps2_dx;
++	*dy = -((ps2_hdr & 0x20)? byte - 256: byte);
++	ps2_buttons = ((ps2_hdr & 1)? MWBUTTON_L: 0) | ((ps2_hdr & 2)? MWBUTTON_R: 0) |
++		((ps2_hdr & 4)? MWBUTTON_M: 0);
++	return 1;
++}
++#endif
++
+ /*  #define TEST 1  */
+ #if TEST
+ main()
+diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
+index 47260c5..3b16810 100644
+--- a/src/nanox/srvmain.c
++++ b/src/nanox/srvmain.c
+@@ -60,6 +60,9 @@ char		*current_shm_cmds;
+ int			current_shm_cmds_size;
+ static int	keyb_fd;		/* the keyboard file descriptor */
+ static int	mouse_fd;		/* the mouse file descriptor */
++#if ELKS
++extern int	mou_ps2_fd;		/* SX-ELKS: PS/2 mouse used with the serial one */
++#endif
+ char		*curfunc;		/* the name of the current server func*/
+ GR_BOOL		screensaver_active;	/* time before screensaver activates */
+ GR_SELECTIONOWNER selection_owner;	/* the selection owner and typelist */
+@@ -419,6 +422,14 @@ GsSelect(GR_TIMEOUT timeout)
+ 		if (mouse_fd > setsize)
+ 			setsize = mouse_fd;
+ 	}
++#if ELKS
++	if(mou_ps2_fd >= 0)
++	{
++		FD_SET(mou_ps2_fd, &rfds);
++		if (mou_ps2_fd > setsize)
++			setsize = mou_ps2_fd;
++	}
++#endif
+ 	if(keyb_fd >= 0)
+ 	{
+ 		FD_SET(keyb_fd, &rfds);
+@@ -507,7 +518,11 @@ again:
+ 	if(e > 0)			/* input ready*/
+ 	{
+ 		/* service mouse file descriptor*/
+-		if(mouse_fd >= 0 && FD_ISSET(mouse_fd, &rfds))
++		if((mouse_fd >= 0 && FD_ISSET(mouse_fd, &rfds))
++#if ELKS
++		   || (mou_ps2_fd >= 0 && FD_ISSET(mou_ps2_fd, &rfds))
++#endif
++		  )
+ 			while(GsCheckMouseEvent())
+ 				continue;
+ 

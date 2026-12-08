@@ -1,3 +1,4 @@
 work/
 out/
 *.ppm
+__pycache__/

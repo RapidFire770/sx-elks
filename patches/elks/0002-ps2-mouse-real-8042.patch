@@ -1,0 +1,148 @@
+PS/2 mouse on a real 8042 keyboard controller (Book386)
+
+The ELKS PS/2 driver was only tested on emulators (QEMU, Bochs, v86),
+which answer the 8042 instantly. Its poll loop gave up after 60 status
+reads, about 100 us, while a real controller needs milliseconds to pass
+a command to the mouse and return the ACK. On the Book386 the next byte
+was written while the controller was still busy, so the mouse was never
+enabled and no IRQ 12 ever came: the PS/2 mouse stayed dead.
+
+- wait up to ~50-100 ms per step instead of ~100 us
+- wait for the mouse's ACK after each command instead of racing it
+- send Set Defaults (F6) before Enable (F4), so the mouse is in stream mode
+- print to dmesg whether the mouse answered
+
+diff --git a/elks/arch/i86/drivers/char/mouse-ps2.c b/elks/arch/i86/drivers/char/mouse-ps2.c
+index ff7ee5d..a536c58 100644
+--- a/elks/arch/i86/drivers/char/mouse-ps2.c
++++ b/elks/arch/i86/drivers/char/mouse-ps2.c
+@@ -18,7 +18,17 @@
+ #include <arch/irq.h>
+ 
+ #define IRQ_MOUSE       12          /* mouse interrupt, may conflict with networking */
+-#define MAX_RETRIES     60
++
++/*
++ * SX-ELKS (Book386): a real 8042 keyboard controller needs milliseconds,
++ * not microseconds, to accept a command and to clock a byte out to the
++ * mouse and get its ACK back. The original 60-try loop (about 100 us)
++ * only worked on emulators, which answer instantly; on real hardware the
++ * next byte was written while the controller was still busy, so the
++ * mouse was never enabled and IRQ 12 never fired. Each try is an inb_p
++ * (about 1-2 us on ISA), so this allows roughly 50-100 ms per step.
++ */
++#define MAX_RETRIES     50000U
+ 
+ /* 8042 ports */
+ #define DATA            0x60
+@@ -41,26 +51,59 @@
+ #define DISABLE_INTS    0x65        /* disable mouse & interrupts, enable keyboard/scan */
+ 
+ /* aux device (mouse) commands for send_aux_cmd() */
++#define AUX_SET_DEFAULT 0xf6        /* stream mode, 100/s, 4 counts/mm */
+ #define AUX_ENABLE_DEV  0xf4        /* enable aux device */
+ #define AUX_DISABLE_DEV 0xf5        /* disable aux device */
++#define AUX_ACK         0xfa        /* mouse acknowledged a command */
+ 
+-static void poll_aux_status(void)
++/* wait until the 8042 can take a byte, discarding anything it sends us */
++static int poll_aux_status(void)
+ {
+-    int retries = MAX_RETRIES;
++    unsigned int retries = MAX_RETRIES;
+ 
+     do {
+         unsigned char st = inb_p(STATUS);
+ 
+         /* Drain any pending output byte (kbd or mouse) */
+         if (st & OBUF_FULL) {
+-			(void)inb_p(DATA);
+-			continue;
+-		}
++            (void)inb_p(DATA);
++            continue;
++        }
+ 
+         /* Input buffer clear and no output pending -> ready */
+         if (!(st & IBUF_FULL))
+-            return;
++            return 0;
++    } while (--retries);
++    return -1;
++}
++
++/* wait for the 8042 to finish taking a byte we wrote, without draining */
++static int wait_ibuf_empty(void)
++{
++    unsigned int retries = MAX_RETRIES;
++
++    do {
++        if (!(inb_p(STATUS) & IBUF_FULL))
++            return 0;
++    } while (--retries);
++    return -1;
++}
++
++/* wait for one byte from the mouse; returns it, or -1 on timeout */
++static int read_aux_byte(void)
++{
++    unsigned int retries = MAX_RETRIES;
++
++    do {
++        unsigned char st = inb_p(STATUS);
++        if (st & OBUF_FULL) {
++            unsigned char c = inb_p(DATA);
++            if (st & ABUF_FULL)
++                return c;
++            /* a keyboard byte: dropped while the mouse is set up */
++        }
+     } while (--retries);
++    return -1;
+ }
+ 
+ /* set 8042 control register bits */
+@@ -68,19 +111,19 @@ static void set_ctrl_reg(int cmd)
+ {
+     poll_aux_status();
+     outb_p(SET_CTRL_REG, COMMAND);      /* control register byte follows */
+-    poll_aux_status();
++    wait_ibuf_empty();
+     outb_p(cmd, DATA);                  /* control register bits */
+     poll_aux_status();
+ }
+ 
+-/* send command to mouse */
+-static void send_aux_cmd(int cmd)
++/* send command to mouse, return its reply (0xFA = ACK) or -1 */
++static int send_aux_cmd(int cmd)
+ {
+     poll_aux_status();
+     outb_p(SEND_AUX_CMD, COMMAND);      /* command to aux device (mouse) follows */
+-    poll_aux_status();
++    wait_ibuf_empty();
+     outb_p(cmd, DATA);                  /* command */
+-    poll_aux_status();                  /* discard any ACK */
++    return read_aux_byte();             /* the mouse's ACK, usually 1-3 ms later */
+ }
+ 
+ static void ps2_mouse_disable(void)
+@@ -93,10 +136,18 @@ static void ps2_mouse_disable(void)
+ 
+ static void ps2_mouse_enable(void)
+ {
++    int ack1, ack2;
++
+     poll_aux_status();
+     outb_p(ENABLE_AUX, COMMAND);        /* enable aux (mouse) port */
+-    send_aux_cmd(AUX_ENABLE_DEV);       /* enable mouse (aux device) */
++    ack1 = send_aux_cmd(AUX_SET_DEFAULT);   /* known state: stream mode */
++    ack2 = send_aux_cmd(AUX_ENABLE_DEV);    /* start sending packets */
+     set_ctrl_reg(ENABLE_INTS);          /* enable mouse interrupts */
++    if (ack1 == AUX_ACK && ack2 == AUX_ACK)
++        printk("psaux: PS/2 mouse enabled\n");
++    else
++        printk("psaux: no reply from PS/2 mouse (%x %x status %x)\n",
++            ack1 & 0xffff, ack2 & 0xffff, inb_p(STATUS));
+ }
+ 
+ /* IRQ handler */
