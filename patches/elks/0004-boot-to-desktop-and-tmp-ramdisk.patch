@@ -1,0 +1,69 @@
+SX-ELKS boot to desktop and /tmp RAM disk (QEMU-tested 2026-12-09):
+- inittab: the console logs root in without asking (no password on root anyway)
+- rc.sys: /tmp is an XMS RAM disk (bootopts tmpdisk=, default 2048K, 0 = off);
+  leaves /tmp/.autodesk unless bootopts says desktop=off
+- profile: the first console login after boot execs nxdsktop; leaving the
+  desktop ends that login and the console logs in again to a # prompt
+
+diff --git a/elkscmd/rootfs_template/etc/inittab b/elkscmd/rootfs_template/etc/inittab
+index 775d0a9..d6eeb42 100644
+--- a/elkscmd/rootfs_template/etc/inittab
++++ b/elkscmd/rootfs_template/etc/inittab
+@@ -11,7 +11,9 @@ si::sysinit:/etc/rc.sys
+ # 4 multiuser serial only (ttyS0,ttyS1)
+ # 5 multiuser console only (tty1+)
+ # 6 multiuser console and serial
+-t1:1356:respawn:/bin/getty /dev/tty1
++# SX-ELKS: log root in on the console without asking; /etc/profile then
++# starts the desktop after boot. Stock line: /bin/getty /dev/tty1
++t1:1356:respawn:exec /bin/login root
+ t2:56:respawn:/bin/getty /dev/tty2
+ t3:56:respawn:/bin/getty /dev/tty3
+ t4:56:respawn:/bin/getty /dev/tty4
+diff --git a/elkscmd/rootfs_template/etc/profile b/elkscmd/rootfs_template/etc/profile
+index 7ef6fd0..30a1a52 100644
+--- a/elkscmd/rootfs_template/etc/profile
++++ b/elkscmd/rootfs_template/etc/profile
+@@ -9,3 +9,13 @@ umask 022
+ #export MANPATH=/root/man:/lib
+ #export TZ=GMT0
+ # if TZ= set in /bootopts or above it overrides CONFIG_TIME_TZ, so don't set TZ= below
++# SX-ELKS: the first console login after boot goes straight to the desktop
++# (rc.sys leaves /tmp/.autodesk). Leaving the desktop ends that login, and
++# the console logs in again to a # prompt.
++case "$0" in -*)
++	if test -f /tmp/.autodesk; then
++		rm -f /tmp/.autodesk
++		exec nxdsktop
++	fi
++	echo "Desktop: type nxdsktop. Ctrl+A or Start > Exit to terminal closes it."
++esac
+diff --git a/elkscmd/rootfs_template/etc/rc.sys b/elkscmd/rootfs_template/etc/rc.sys
+index 2f1e2c0..a4247a7 100644
+--- a/elkscmd/rootfs_template/etc/rc.sys
++++ b/elkscmd/rootfs_template/etc/rc.sys
+@@ -15,10 +15,24 @@ if test -f /etc/mount.cfg; then
+ 	source /etc/mount.cfg
+ fi
+ 
++# SX-ELKS: /tmp is a RAM disk in extended (XMS) memory, empty at every boot.
++# Size from /bootopts tmpdisk= (K), 0 keeps /tmp on the card.
++if test "$tmpdisk" = ""; then tmpdisk=2048; fi
++if test "$tmpdisk" != 0 && ramdisk /dev/ssd make $tmpdisk 2>/dev/null; then
++	if mkfs /dev/ssd $tmpdisk >/dev/null && mount /dev/ssd /tmp; then
++		chmod 1777 /tmp
++		echo "/tmp is a ${tmpdisk}K RAM disk"
++	fi
++fi
++
+ # Book386: a crash or forced power-off leaves the Nano-X socket behind,
+ # and nxstart then silently refuses to start the desktop
+ rm -f /tmp/nxsock
+ 
++# the console login (see /etc/inittab) starts the desktop once per boot,
++# unless /bootopts says desktop=off
++if test "$desktop" != off; then echo >/tmp/.autodesk; fi
++
+ #
+ # start networking
+ #

@@ -7,8 +7,13 @@
 ne0=9,0x300,,0x80
 net=ne0
 dmesg=1
+# 16 MB: kernel in HMA, 1 MB disk cache in XMS (xms=off: 64K cache in low RAM)
 hma=kernel
-#xms=off
+xms=on
+xmsbuf=1024
+# /tmp RAM disk size in K (0 = /tmp on the card). Boot to # prompt: desktop=off
+#tmpdisk=2048
+#desktop=off
 #task=16 buf=64 cache=8 file=64 inode=96 heap=44000 # std
 #console=ttyS0,19200 3
 # Book386 touchpad is a serial mouse on COM2
