@@ -1,0 +1,55 @@
+#!/bin/sh
+# netsetup - Book386 network settings, saved in /bootopts.
+#   netsetup          show the current settings and address
+#   netsetup on       start networking at every boot
+#   netsetup off      don't start networking at boot
+#   netsetup detect   find the network chip's IRQ and port (nicinfo) and save them
+# on/off/detect apply from the next boot (or now with: net stop; net start).
+B=/bootopts
+T=/tmp/bootopts.new
+
+# set_line <pattern> <new line>: replace a (maybe commented) line, or add it
+set_line() {
+    if grep "^#*$1" $B > /dev/null; then
+        sed -e "s/^#*$1.*/$2/" $B > $T
+    else
+        cp $B $T
+        echo "$2" >> $T
+    fi
+    cp $T $B
+    rm -f $T
+}
+
+case "$1" in
+"")
+    grep "^#*ne0=" $B
+    grep "^#*net=" $B
+    ifconfig 2>/dev/null || echo "network not running (netsetup on, then reboot or: net start)"
+    exit 0 ;;
+on)
+    set_line 'net=' 'net=ne0'
+    echo "Networking starts at boot. To start it now: net start" ;;
+off)
+    set_line 'net=' '#net=ne0'
+    echo "Networking off from the next boot. To stop it now: net stop" ;;
+detect)
+    if ps | grep -v grep | grep ktcp > /dev/null; then
+        echo "Networking is running; type 'net stop' first (not over telnet)."
+        exit 1
+    fi
+    set -- `nicinfo -q`
+    if test -z "$1"; then
+        echo "No RTL8019AS network chip found."
+        exit 1
+    fi
+    set_line 'ne0=' "ne0=$1,$2,,0x80"
+    echo "Saved ne0=$1,$2,,0x80 (IRQ $1, port $2). Reboot to use it."
+    if test "$1" = 12; then
+        echo "IRQ 12 is also the PS/2 mouse: running 'setmouse touchpad'."
+        setmouse touchpad
+    fi ;;
+*)
+    echo "usage: netsetup [on|off|detect]"
+    exit 1 ;;
+esac
+sync

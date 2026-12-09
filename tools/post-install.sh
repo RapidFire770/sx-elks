@@ -15,7 +15,7 @@ fi
 
 # our files on top of the stock tree (bootopts, bin/shutdown, bin/setmouse, ...)
 cp -R "$top/overlay/." "$root/"
-chmod 755 "$root"/bin/shutdown "$root"/bin/setmouse
+chmod 755 "$root"/bin/shutdown "$root"/bin/setmouse "$root"/bin/netsetup
 for name in reboot poweroff; do
     rm -f "$root/bin/$name"
     ln "$root/bin/shutdown" "$root/bin/$name"

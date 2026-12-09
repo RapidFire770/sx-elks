@@ -11,9 +11,13 @@ enabled and no IRQ 12 ever came: the PS/2 mouse stayed dead.
 - wait for the mouse's ACK after each command instead of racing it
 - send Set Defaults (F6) before Enable (F4), so the mouse is in stream mode
 - print to dmesg whether the mouse answered
+- queue only whole, plausible 3-byte packets, resyncing on bad headers
+  and on gaps, so one lost byte can't shift all later packets (the
+  pointer jumped about on the Book386)
+- 60 reports/s instead of 100: less interrupt load on a 386
 
 diff --git a/elks/arch/i86/drivers/char/mouse-ps2.c b/elks/arch/i86/drivers/char/mouse-ps2.c
-index ff7ee5d..a536c58 100644
+index ff7ee5d..55e53cc 100644
 --- a/elks/arch/i86/drivers/char/mouse-ps2.c
 +++ b/elks/arch/i86/drivers/char/mouse-ps2.c
 @@ -18,7 +18,17 @@
@@ -35,11 +39,13 @@ index ff7ee5d..a536c58 100644
  
  /* 8042 ports */
  #define DATA            0x60
-@@ -41,26 +51,59 @@
+@@ -41,26 +51,61 @@
  #define DISABLE_INTS    0x65        /* disable mouse & interrupts, enable keyboard/scan */
  
  /* aux device (mouse) commands for send_aux_cmd() */
 +#define AUX_SET_DEFAULT 0xf6        /* stream mode, 100/s, 4 counts/mm */
++#define AUX_SET_RATE    0xf3        /* sample rate follows */
++#define SAMPLE_RATE     60          /* reports/s: plenty, and less work on a 386 */
  #define AUX_ENABLE_DEV  0xf4        /* enable aux device */
  #define AUX_DISABLE_DEV 0xf5        /* disable aux device */
 +#define AUX_ACK         0xfa        /* mouse acknowledged a command */
@@ -79,7 +85,7 @@ index ff7ee5d..a536c58 100644
 +    do {
 +        if (!(inb_p(STATUS) & IBUF_FULL))
 +            return 0;
-+    } while (--retries);
+     } while (--retries);
 +    return -1;
 +}
 +
@@ -96,12 +102,12 @@ index ff7ee5d..a536c58 100644
 +                return c;
 +            /* a keyboard byte: dropped while the mouse is set up */
 +        }
-     } while (--retries);
++    } while (--retries);
 +    return -1;
  }
  
  /* set 8042 control register bits */
-@@ -68,19 +111,19 @@ static void set_ctrl_reg(int cmd)
+@@ -68,19 +113,19 @@ static void set_ctrl_reg(int cmd)
  {
      poll_aux_status();
      outb_p(SET_CTRL_REG, COMMAND);      /* control register byte follows */
@@ -126,7 +132,7 @@ index ff7ee5d..a536c58 100644
  }
  
  static void ps2_mouse_disable(void)
-@@ -93,10 +136,18 @@ static void ps2_mouse_disable(void)
+@@ -93,13 +138,35 @@ static void ps2_mouse_disable(void)
  
  static void ps2_mouse_enable(void)
  {
@@ -136,6 +142,8 @@ index ff7ee5d..a536c58 100644
      outb_p(ENABLE_AUX, COMMAND);        /* enable aux (mouse) port */
 -    send_aux_cmd(AUX_ENABLE_DEV);       /* enable mouse (aux device) */
 +    ack1 = send_aux_cmd(AUX_SET_DEFAULT);   /* known state: stream mode */
++    if (send_aux_cmd(AUX_SET_RATE) == AUX_ACK)
++        send_aux_cmd(SAMPLE_RATE);
 +    ack2 = send_aux_cmd(AUX_ENABLE_DEV);    /* start sending packets */
      set_ctrl_reg(ENABLE_INTS);          /* enable mouse interrupts */
 +    if (ack1 == AUX_ACK && ack2 == AUX_ACK)
@@ -145,4 +153,50 @@ index ff7ee5d..a536c58 100644
 +            ack1 & 0xffff, ack2 & 0xffff, inb_p(STATUS));
  }
  
- /* IRQ handler */
+-/* IRQ handler */
++/*
++ * IRQ handler.
++ * SX-ELKS: queue only whole, plausible 3-byte packets. Passing bytes on
++ * one at a time let a single lost or stray byte (queue full, a late ACK)
++ * shift every following packet by one, so the pointer jumped about.
++ * A header byte always has bit 3 set and no overflow bits; a gap of more
++ * than one clock tick inside a packet means bytes were lost (the three
++ * bytes of a packet arrive within about 3 ms).
++ */
++static unsigned char pkt[3];
++static int pkt_pos;
++static jiff_t pkt_time;
++
+ static void ps2_irq(int irq, struct pt_regs *regs)
+ {
+     struct ch_queue *q = &ttys[NR_CONSOLES + NR_PTYS + NR_SERIAL].inq;
+@@ -108,7 +175,20 @@ static void ps2_irq(int irq, struct pt_regs *regs)
+     /* Read all available mouse bytes */
+     while ((inb(STATUS) & (OBUF_FULL | ABUF_FULL)) == (OBUF_FULL | ABUF_FULL)) {
+         c = inb(DATA);
+-        chq_addch_nowakeup(q, c);
++        if (pkt_pos && jiffies - pkt_time > 1)
++            pkt_pos = 0;                    /* stale partial packet */
++        pkt_time = jiffies;
++        if (pkt_pos == 0 && ((c & 0x08) == 0 || (c & 0xc0)))
++            continue;                       /* not a header, resync */
++        pkt[pkt_pos++] = c;
++        if (pkt_pos == 3) {
++            pkt_pos = 0;
++            if (q->size - q->len >= 3) {    /* whole packet or nothing */
++                chq_addch_nowakeup(q, pkt[0]);
++                chq_addch_nowakeup(q, pkt[1]);
++                chq_addch_nowakeup(q, pkt[2]);
++            }
++        }
+     }
+ 
+     if (q->len)
+@@ -137,6 +217,7 @@ static int ps2_open(struct tty *tty)
+     }
+ 
+     tty->usecount = 1;
++    pkt_pos = 0;
+     ps2_mouse_enable();
+ 
+     return 0;

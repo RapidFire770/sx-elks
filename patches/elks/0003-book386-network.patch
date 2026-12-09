@@ -1,0 +1,42 @@
+Book386 network fixes (RTL8019AS, 8-bit bus)
+
+- ktcp: don't answer UDP broadcasts/multicasts to closed ports with ICMP
+  port unreachable (RFC 1122). On a home LAN every Spotify/Dropbox/NetBIOS
+  broadcast made ktcp ARP for the sender and print
+  "eth: DROPPING packet to ..., one already queued awaiting ARP reply".
+- ne2k: on an 8-bit NIC whose bus floats the high byte (0xFF), take the
+  MAC address from the low bytes. It used to come out as 52:ff:54:ff:4c:ff.
+
+diff --git a/elks/arch/i86/drivers/net/ne2k.c b/elks/arch/i86/drivers/net/ne2k.c
+index 25fffd9..c633d75 100644
+--- a/elks/arch/i86/drivers/net/ne2k.c
++++ b/elks/arch/i86/drivers/net/ne2k.c
+@@ -490,6 +490,12 @@ void INITPROC ne2k_drv_init(void)
+ 			ne2k_flags = ETHF_8BIT_BUS;
+ 			model_name[2] = '1';
+ 			netif_stat.if_status |= NETIF_AUTO_8BIT; 
++			/* SX-ELKS: an 8-bit-only NIC on a bus that floats the high
++			 * byte (Book386 RTL8019AS) gives 0xFF in every high byte;
++			 * the address is in the low bytes, as on a 16-bit card.
++			 * Used as-is it became 52:ff:54:ff:4c:ff. */
++			if (j == 6 * 0xff)
++				for (i = 0; i < 16; i++) cprom[i] = (char)prom[i]&0xff;
+ 		} else {
+ 			for (i = 0; i < 16; i++) cprom[i] = (char)prom[i]&0xff;
+ 			ne2k_flags = 0;
+diff --git a/elkscmd/ktcp/udp.c b/elkscmd/ktcp/udp.c
+index a26ba4f..eadf005 100644
+--- a/elkscmd/ktcp/udp.c
++++ b/elkscmd/ktcp/udp.c
+@@ -83,5 +83,10 @@ void udp_process(struct iphdr_s *iph, unsigned char *packet)
+ 	}
+     }
+     netstats.udpnoportcnt++;
+-    icmp_send_port_unreachable(iph);
++    /* RFC 1122 3.2.2: no ICMP error for a datagram sent to a broadcast or
++     * multicast address. Answering every LAN broadcast (Spotify, Dropbox,
++     * NetBIOS, ...) made ktcp ARP for each sender and flooded the console
++     * with "DROPPING packet ... awaiting ARP reply". */
++    if (iph->daddr == local_ip)
++	icmp_send_port_unreachable(iph);
+ }
