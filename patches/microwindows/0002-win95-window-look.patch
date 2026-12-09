@@ -1,0 +1,212 @@
+Nano-X on ELKS: Windows 95 look for the built-in window manager
+
+- New WIN95UI option (on for ELKS in mwconfig.elks, in place of the dark
+  Nuklear 16 colour scheme): Win95 colours, using only the 16 EGA colours so
+  the VGA driver shows them without dithering: teal desktop, grey 3D faces,
+  navy active caption, grey inactive caption, white edit/list backgrounds.
+- Win95 frame: 2 line bevel plus a line of button face (CXBORDER 3), 18
+  pixel caption, bold title, raised 16x14 [X] close button. The close box
+  rect matches the one wmaction.c hit-tests.
+
+diff --git a/src/include/mwconfig.elks b/src/include/mwconfig.elks
+index bb6f4bb..f5d7842 100644
+--- a/src/include/mwconfig.elks
++++ b/src/include/mwconfig.elks
+@@ -22,7 +22,8 @@
+ #define MW_FEATURE_TINY     1   /* =1 to drop various less-used features */
+ #define MW_FEATURE_CLIENTDATA 0 /* =1 for copy/paste support */
+ #define TRANSLATE_ESCAPE_SEQUENCES 1    /* =1 to parse fnkeys w/tty driver*/
+-#define NUKLEARUI           1   /* =0 use older tan windows 3d frame drawing/colors*/
++#define NUKLEARUI           0   /* =0 use older tan windows 3d frame drawing/colors*/
++#define WIN95UI             1   /* =1 SX-ELKS: Windows 95 style frames and colors*/
+ #define OUTLINE_MOVE        1   /* =1 draw outline only during window move*/
+ #define NO_AUTO_MOVE        1   /* =1 don't auto position window on new windows*/
+ #define AUTO_START_SERVER   1   /* =1 to automatically start Nano-X on GrOpen */
+diff --git a/src/include/mwconfig.h b/src/include/mwconfig.h
+index 22b7e6b..6ca4453 100644
+--- a/src/include/mwconfig.h
++++ b/src/include/mwconfig.h
+@@ -143,6 +143,10 @@
+ #define NUKLEARUI		1		/* =0 to use older tan windows-style 3d window frame drawing/colors*/
+ #endif
+ 
++#ifndef WIN95UI
++#define WIN95UI			0		/* =1 for Windows 95 style frames and colors (SX-ELKS)*/
++#endif
++
+ #ifndef HAVE_FILEIO
+ #define HAVE_FILEIO		0		/* =1 to include libc stdio and image reading routines*/
+ #endif
+diff --git a/src/include/nanowm.h b/src/include/nanowm.h
+index 5f31f08..35c751f 100644
+--- a/src/include/nanowm.h
++++ b/src/include/nanowm.h
+@@ -24,7 +24,16 @@
+ #define DEFAULT_WINDOW_STYLE	(GR_WM_PROPS_APPFRAME | GR_WM_PROPS_CAPTION | GR_WM_PROPS_CLOSEBOX)
+ 
+ /* nxPaintNCArea window drawing and color scheme*/
+-#if NUKLEARUI						/* draw window frames/colors to match Nuklear style*/
++#if WIN95UI							/* SX-ELKS: Windows 95 look*/
++#define SCHEME_WIN95 1
++#define CXBORDER	3				/* 3d border width (2 bevel + 1 face)*/
++#define CYBORDER	3				/* 3d border height*/
++#define CYCAPTION	18				/* height of caption*/
++#define CXCLOSEBOX	16				/* width of closebox*/
++#define CYCLOSEBOX	14				/* height of closebox*/
++#define CXFRAME		(CXBORDER*2)	/* width of frame*/
++#define CYFRAME		(CYBORDER*2)	/* height of frame*/
++#elif NUKLEARUI						/* draw window frames/colors to match Nuklear style*/
+ #if ELKS
+ #define SCHEME_NUK16 1              /* 16 color nuklear! */
+ #define CYCAPTION	25				/* height of caption*/
+diff --git a/src/nanox/nxdraw.c b/src/nanox/nxdraw.c
+index ae7cbe0..2581aa8 100644
+--- a/src/nanox/nxdraw.c
++++ b/src/nanox/nxdraw.c
+@@ -12,6 +12,52 @@
+ /*
+  * GrGetSystemColor color scheme definitions
+  */ 
++#if SCHEME_WIN95
++/*
++ * SX-ELKS: Windows 95 colors. Only the 16 EGA colors are used, so
++ * the 16 color VGA driver shows them as they are, without dithering.
++ */
++const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
++	/* desktop background*/
++	GR_RGB(  0, 128, 128),  /* GR_COLOR_DESKTOP             */
++
++	/* caption colors*/
++	GR_RGB(  0,   0, 128),	/* GR_COLOR_ACTIVECAPTION       */
++	GR_RGB(255, 255, 255),  /* GR_COLOR_ACTIVECAPTIONTEXT   */
++	GR_RGB(128, 128, 128),	/* GR_COLOR_INACTIVECAPTION     */
++	GR_RGB(192, 192, 192),  /* GR_COLOR_INACTIVECAPTIONTEXT */
++
++	/* 3d border shades*/
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_3DFRAME             */
++	GR_RGB(128, 128, 128),	/* GR_COLOR_BTNSHADOW           */
++	GR_RGB(192, 192, 192),	/* GR_COLOR_3DLIGHT             */
++	GR_RGB(255, 255, 255), 	/* GR_COLOR_BTNHIGHLIGHT        */
++
++	/* top level application window backgrounds/text*/
++	GR_RGB(192, 192, 192),	/* GR_COLOR_APPWINDOW           */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_APPTEXT             */
++
++	/* button control backgrounds/text*/
++	GR_RGB(192, 192, 192),	/* GR_COLOR_BTNFACE             */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_BTNTEXT             */
++
++	/* edit/listbox control backgrounds/text, selected highlights*/
++	GR_RGB(255, 255, 255),  /* GR_COLOR_WINDOW              */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_WINDOWTEXT          */
++	GR_RGB(  0,   0, 128),  /* GR_COLOR_HIGHLIGHT           */
++	GR_RGB(255, 255, 255),  /* GR_COLOR_HIGHLIGHTTEXT       */
++	GR_RGB(128, 128, 128),  /* GR_COLOR_GRAYTEXT            */
++
++	/* menu backgrounds/text*/
++	GR_RGB(192, 192, 192),	/* GR_COLOR_MENU                */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_MENUTEXT            */
++
++	/* window border and interior line under caption*/
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_WINDOWFRAME         */
++	GR_RGB(192, 192, 192)	/* GR_COLOR_WINDOWFRAMELT       */
++};
++#endif
++
+ #if SCHEME_NUKLEAR
+ const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ 	/* desktop background*/
+diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
+index 9e40afe..3a748eb 100644
+--- a/src/nanox/nxpaintnc.c
++++ b/src/nanox/nxpaintnc.c
+@@ -18,6 +18,84 @@
+ #include "nanowm.h"
+ #include "nxdraw.h"
+ 
++#if WIN95UI
++/*
++ * SX-ELKS: Windows 95 style frame. 2 line 3d bevel plus one line of
++ * button face (CXBORDER 3), an 18 pixel caption filled with the
++ * active/inactive caption color, a bold title and a raised [X] button.
++ */
++void
++nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
++{
++	int		x = 0;
++	int		y = 0;
++	GR_GC_ID	gc = GrNewGC();
++
++	if (props & GR_WM_PROPS_APPFRAME) {
++		/* outer bevel: ltgray/black, inner bevel: white/dkgray*/
++		nxDraw3dOutset(id, x, y, w, h);
++		x += 2; y += 2; w -= 4; h -= 4;
++
++		/* one line of button face inside the bevel*/
++		GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNFACE));
++		GrRect(id, gc, x, y, w, h);
++		x += 1; y += 1; w -= 2; h -= 2;
++	} else if (props & GR_WM_PROPS_BORDER) {
++		GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_WINDOWFRAME));
++		GrRect(id, gc, x, y, w, h);
++		x += 1; y += 1; w -= 2; h -= 2;
++	}
++
++	if (!(props & GR_WM_PROPS_CAPTION))
++		goto out;
++
++	/* fill caption*/
++	GrSetGCForeground(gc, GrGetSysColor(active?
++		GR_COLOR_ACTIVECAPTION: GR_COLOR_INACTIVECAPTION));
++	GrFillRect(id, gc, x, y, w, CYCAPTION);
++
++	/* caption text, bold by drawing it twice one pixel apart*/
++	if (title) {
++		GrSetGCForeground(gc, GrGetSysColor(active?
++			GR_COLOR_ACTIVECAPTIONTEXT: GR_COLOR_INACTIVECAPTIONTEXT));
++		GrSetGCUseBackground(gc, GR_FALSE);
++		GrText(id, gc, x+3, y+2, title, -1, GR_TFASCII|GR_TFTOP);
++		GrText(id, gc, x+4, y+2, title, -1, GR_TFASCII|GR_TFTOP);
++	}
++
++	/* close box, same rect as wm_container_buttondown*/
++	if (props & GR_WM_PROPS_CLOSEBOX) {
++		int bx = x + w - CXCLOSEBOX - 2;
++		int by = y + 2;
++		int cx, cy;
++
++		GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNFACE));
++		GrFillRect(id, gc, bx, by, CXCLOSEBOX, CYCLOSEBOX);
++		nxDraw3dOutset(id, bx, by, CXCLOSEBOX, CYCLOSEBOX);
++
++		/* 8x7 X, two pixels thick*/
++		cx = bx + 4;
++		cy = by + 3;
++		GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNTEXT));
++		GrLine(id, gc, cx, cy, cx+6, cy+6);
++		GrLine(id, gc, cx+1, cy, cx+7, cy+6);
++		GrLine(id, gc, cx+6, cy, cx, cy+6);
++		GrLine(id, gc, cx+7, cy, cx+1, cy+6);
++	}
++	y += CYCAPTION;
++
++	/* one line of button face under the caption*/
++	if (props & GR_WM_PROPS_APPFRAME) {
++		GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_WINDOWFRAMELT));
++		GrLine(id, gc, x, y, x+w-1, y);
++	}
++
++out:
++	GrDestroyGC(gc);
++}
++
++#else /* !WIN95UI*/
++
+ void
+ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
+ {
+@@ -125,3 +203,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
+ out:
+ 	GrDestroyGC(gc);
+ }
++#endif /* WIN95UI*/

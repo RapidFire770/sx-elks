@@ -1,0 +1,470 @@
+#!/usr/bin/env python3
+"""Draw the sxdesk icons and Start menu banner, write icons.h.
+
+    python3 gen_icons.py            writes icons.h (and icons-preview.png)
+
+Icons are pixel art in the 16 EGA colours. icons.h keeps them as text,
+one character per pixel, so small fixes can also be made by hand there:
+
+    .  transparent   k black      b navy      g green     t teal
+    r  maroon        m purple     o brown     l ltgray    d dkgray
+    B  blue          G lime       C cyan      R red       M magenta
+    y  yellow        w white
+
+Needs Pillow; the banner needs a bold TrueType font (FreeSans Bold or
+DejaVu Sans Bold).
+"""
+import os
+import sys
+from PIL import Image, ImageDraw, ImageFont
+
+PAL = {
+    'k': (0, 0, 0), 'b': (0, 0, 128), 'g': (0, 128, 0), 't': (0, 128, 128),
+    'r': (128, 0, 0), 'm': (128, 0, 128), 'o': (128, 64, 0), 'l': (192, 192, 192),
+    'd': (128, 128, 128), 'B': (0, 0, 255), 'G': (0, 255, 0), 'C': (0, 255, 255),
+    'R': (255, 0, 0), 'M': (255, 0, 255), 'y': (255, 255, 0), 'w': (255, 255, 255),
+}
+KEYS = '.' + ''.join(PAL)          # index 0 is transparent
+IDX = {c: i for i, c in enumerate(KEYS)}
+
+
+class Icon:
+    def __init__(self, size):
+        self.size = size
+        self.im = Image.new('L', (size, size), 0)
+        self.d = ImageDraw.Draw(self.im)
+
+    def px(self, c, x, y):
+        self.im.putpixel((x, y), IDX[c])
+
+    def fill(self, c, x0, y0, x1, y1):           # inclusive corners
+        self.d.rectangle((x0, y0, x1, y1), fill=IDX[c])
+
+    def box(self, c, x0, y0, x1, y1):
+        self.d.rectangle((x0, y0, x1, y1), outline=IDX[c])
+
+    def line(self, c, x0, y0, x1, y1):
+        self.d.line((x0, y0, x1, y1), fill=IDX[c])
+
+    def oval(self, c, x0, y0, x1, y1, outline=None):
+        self.d.ellipse((x0, y0, x1, y1), fill=IDX[c],
+                       outline=IDX[outline] if outline else None)
+
+    def poly(self, c, pts, outline=None):
+        self.d.polygon(pts, fill=IDX[c], outline=IDX[outline] if outline else None)
+
+    def bevel(self, x0, y0, x1, y1, face='l'):
+        """Win95 raised box: white top/left, dkgray+black bottom/right."""
+        self.fill(face, x0, y0, x1, y1)
+        self.line('w', x0, y0, x1 - 1, y0)
+        self.line('w', x0, y0, x0, y1 - 1)
+        self.line('k', x0, y1, x1, y1)
+        self.line('k', x1, y0, x1, y1)
+        self.line('d', x0 + 1, y1 - 1, x1 - 1, y1 - 1)
+        self.line('d', x1 - 1, y0 + 1, x1 - 1, y1 - 1)
+
+    def text(self):
+        s = self.size
+        return [''.join(KEYS[self.im.getpixel((x, y))] for x in range(s))
+                for y in range(s)]
+
+
+# ---------- 32x32 desktop icons ----------
+
+def monitor32(screen='k'):
+    i = Icon(32)
+    i.bevel(2, 1, 29, 22)
+    i.fill('d', 5, 3, 26, 18)              # screen recess
+    i.fill(screen, 6, 4, 26, 18)
+    i.line('w', 6, 19, 26, 19)
+    i.fill('l', 11, 23, 20, 25)            # neck
+    i.line('k', 11, 25, 20, 25)
+    i.bevel(5, 26, 26, 30)                 # base
+    return i
+
+
+def terminal32():
+    i = monitor32('k')
+    # "C:\>_" is too wide; a > prompt and cursor in green
+    for k in range(3):
+        i.line('G', 9 + k, 7 + k, 9 + k, 7 + k)
+        i.line('G', 9 + k, 13 - k, 9 + k, 13 - k)
+    i.px('G', 12, 10)
+    i.px('G', 11, 10)
+    i.line('G', 9, 8, 11, 10)
+    i.line('G', 9, 12, 11, 10)
+    i.fill('G', 15, 13, 19, 14)            # cursor
+    i.line('l', 8, 16, 8, 16)
+    return i
+
+
+def editor32():
+    i = Icon(32)
+    i.fill('w', 6, 4, 26, 30)
+    i.box('k', 5, 3, 27, 31)
+    i.line('d', 7, 30, 26, 30)
+    i.fill('t', 6, 4, 26, 7)               # binding strip
+    for x in range(8, 26, 4):              # spiral rings
+        i.line('k', x, 1, x, 5)
+        i.px('l', x + 1, 2)
+    for y in range(11, 29, 3):             # ruled lines
+        i.line('B', 8, y, 24, y)
+    i.line('R', 10, 9, 10, 29)             # margin
+    return i
+
+
+def calc32():
+    i = Icon(32)
+    i.bevel(5, 1, 26, 30, face='d')
+    i.fill('k', 8, 4, 23, 9)               # display
+    i.fill('g', 9, 5, 22, 8)
+    i.line('G', 18, 6, 21, 6)
+    i.line('G', 18, 7, 21, 7)
+    for r in range(4):
+        for c in range(3):
+            x = 8 + c * 6
+            y = 12 + r * 5
+            i.fill('l', x, y, x + 3, y + 2)
+            i.line('w', x, y, x + 3, y)
+            i.line('k', x, y + 3, x + 4, y + 3)
+            i.line('k', x + 4, y, x + 4, y + 3)
+    return i
+
+
+def image32():
+    i = Icon(32)
+    i.fill('o', 2, 4, 29, 27)              # frame
+    i.box('k', 1, 3, 30, 28)
+    i.line('y', 2, 4, 29, 4)
+    i.line('y', 2, 4, 2, 27)
+    i.fill('C', 5, 7, 26, 24)              # sky
+    i.oval('y', 19, 9, 24, 14)             # sun
+    i.poly('G', [(5, 24), (5, 18), (12, 12), (19, 19), (22, 17), (26, 21), (26, 24)])
+    i.poly('g', [(5, 24), (5, 21), (11, 17), (17, 24)])
+    i.box('k', 4, 6, 27, 25)
+    return i
+
+
+def mine32():
+    i = Icon(32)
+    i.fill('l', 2, 2, 29, 29)
+    i.line('w', 2, 2, 29, 2)
+    i.line('w', 2, 2, 2, 29)
+    i.line('d', 3, 29, 29, 29)
+    i.line('d', 29, 3, 29, 29)
+    i.line('k', 15, 5, 15, 26)             # spikes
+    i.line('k', 16, 5, 16, 26)
+    i.line('k', 5, 15, 26, 15)
+    i.line('k', 5, 16, 26, 16)
+    i.line('k', 8, 8, 23, 23)
+    i.line('k', 23, 8, 8, 23)
+    i.oval('k', 9, 9, 22, 22)
+    i.fill('w', 12, 12, 14, 14)            # shine
+    return i
+
+
+# ---------- 16x16 menu icons ----------
+
+def chip16():
+    """Start button logo: a 386SX chip."""
+    i = Icon(16)
+    for k in range(3, 13, 2):              # pins
+        i.line('l', k, 0, k, 2)
+        i.line('l', k, 13, k, 15)
+        i.line('l', 0, k, 2, k)
+        i.line('l', 13, k, 15, k)
+    i.fill('k', 2, 2, 13, 13)
+    i.fill('d', 3, 3, 12, 12)
+    i.fill('k', 4, 4, 11, 11)
+    i.fill('o', 5, 5, 10, 10)              # gold die
+    i.fill('y', 6, 6, 9, 9)
+    i.px('w', 6, 6)
+    i.px('k', 3, 3)                        # pin 1 mark
+    return i
+
+
+def radio12(on):
+    i = Icon(12)
+    i.oval('w', 0, 0, 11, 11)
+    # Win95 radio: dkgray/black top-left arc, white/ltgray bottom-right
+    i.d.arc((0, 0, 11, 11), 135, 315, fill=IDX['d'])
+    i.d.arc((0, 0, 11, 11), 315, 135, fill=IDX['w'])
+    i.d.arc((1, 1, 10, 10), 135, 315, fill=IDX['k'])
+    i.d.arc((1, 1, 10, 10), 315, 135, fill=IDX['l'])
+    if on:
+        i.fill('k', 4, 5, 7, 6)
+        i.fill('k', 5, 4, 6, 7)
+    return i
+
+
+def computer32():
+    i = monitor32('t')
+    i.fill('b', 6, 4, 26, 5)               # a window on the screen
+    i.fill('w', 9, 7, 22, 15)
+    i.box('k', 8, 6, 23, 16)
+    i.fill('b', 9, 7, 22, 8)
+    return i
+
+
+def folder16(inner=None):
+    i = Icon(16)
+    i.fill('y', 1, 3, 6, 4)                # tab
+    i.box('k', 0, 2, 7, 4)
+    i.fill('y', 1, 5, 14, 13)
+    i.box('k', 0, 4, 15, 14)
+    i.line('w', 1, 5, 14, 5)
+    i.line('o', 1, 13, 14, 13)
+    if inner:
+        inner(i)
+    return i
+
+
+def programs16():
+    def win(i):
+        i.fill('w', 5, 7, 13, 12)
+        i.box('k', 4, 6, 14, 13)
+        i.fill('b', 5, 7, 13, 7)
+    return folder16(win)
+
+
+def settings16():
+    def gear(i):
+        i.oval('d', 5, 6, 13, 14, outline='k')
+        i.fill('k', 8, 5, 10, 15)
+        i.fill('k', 4, 9, 14, 11)
+        i.fill('d', 8, 6, 10, 14)
+        i.fill('d', 5, 9, 13, 11)
+        i.oval('y', 7, 8, 11, 12, outline='k')
+    return folder16(gear)
+
+
+def help16():
+    i = Icon(16)
+    i.fill('w', 3, 2, 14, 13)              # pages
+    i.fill('b', 1, 1, 12, 13)              # cover
+    i.box('k', 0, 0, 13, 14)
+    i.line('k', 1, 15, 14, 15)
+    i.line('k', 14, 2, 14, 15)
+    i.line('B', 2, 1, 2, 13)
+    # yellow question mark
+    i.line('y', 5, 4, 8, 4)
+    i.line('y', 9, 5, 9, 6)
+    i.line('y', 4, 5, 4, 5)
+    i.line('y', 7, 7, 8, 7)
+    i.line('y', 7, 8, 7, 9)
+    i.px('y', 7, 11)
+    return i
+
+
+def monitor16(screen='t'):
+    i = Icon(16)
+    i.fill('l', 1, 1, 14, 11)
+    i.box('k', 0, 0, 15, 12)
+    i.line('w', 1, 1, 13, 1)
+    i.line('w', 1, 1, 1, 10)
+    i.fill(screen, 3, 3, 12, 9)
+    i.line('d', 3, 3, 12, 3)
+    i.line('d', 3, 3, 3, 9)
+    i.fill('l', 5, 13, 10, 13)
+    i.fill('l', 2, 14, 13, 15)
+    i.box('k', 2, 14, 13, 15)
+    i.line('k', 5, 13, 5, 13)
+    i.line('k', 10, 13, 10, 13)
+    return i
+
+
+def shutdown16():
+    i = monitor16('b')
+    # moon
+    i.fill('y', 7, 4, 9, 8)
+    i.px('y', 8, 3)
+    i.px('y', 8, 9)
+    i.fill('b', 8, 4, 10, 7)
+    return i
+
+
+def terminal16():
+    i = monitor16('k')
+    i.px('G', 4, 4)
+    i.px('G', 5, 5)
+    i.px('G', 4, 6)
+    i.line('G', 7, 7, 9, 7)
+    return i
+
+
+def editor16():
+    i = Icon(16)
+    i.fill('w', 3, 1, 13, 15)
+    i.box('k', 2, 0, 14, 15)
+    i.fill('t', 3, 1, 13, 2)
+    for y in range(5, 15, 2):
+        i.line('B', 4, y, 12, y)
+    i.line('R', 5, 3, 5, 14)
+    return i
+
+
+def calc16():
+    i = Icon(16)
+    i.fill('d', 2, 0, 13, 15)
+    i.box('k', 2, 0, 13, 15)
+    i.line('w', 3, 1, 12, 1)
+    i.fill('g', 4, 2, 11, 4)
+    i.box('k', 3, 2, 12, 5)
+    for r in range(4):
+        for c in range(3):
+            i.fill('l' if (r, c) != (3, 2) else 'R', 4 + c * 3, 7 + r * 2, 5 + c * 3, 7 + r * 2)
+    return i
+
+
+def clock16():
+    i = Icon(16)
+    i.oval('w', 0, 0, 15, 15, outline='k')
+    i.oval('w', 1, 1, 14, 14, outline='d')
+    i.px('k', 7, 2)
+    i.px('k', 7, 13)
+    i.px('k', 2, 7)
+    i.px('k', 13, 7)
+    i.line('k', 7, 4, 7, 8)
+    i.line('k', 7, 8, 11, 8)
+    i.px('R', 8, 7)
+    return i
+
+
+def image16():
+    i = Icon(16)
+    i.fill('o', 0, 1, 15, 14)
+    i.box('k', 0, 1, 15, 14)
+    i.fill('C', 2, 3, 13, 12)
+    i.oval('y', 9, 4, 12, 7)
+    i.poly('G', [(2, 12), (2, 9), (6, 6), (10, 10), (13, 9), (13, 12)])
+    i.poly('g', [(2, 12), (2, 11), (5, 9), (8, 12)])
+    return i
+
+
+def world16():
+    i = Icon(16)
+    i.oval('B', 0, 0, 15, 15, outline='b')
+    i.poly('G', [(3, 3), (7, 2), (8, 5), (6, 7), (7, 10), (5, 12), (3, 9), (2, 6)])
+    i.poly('G', [(10, 4), (13, 6), (13, 9), (11, 11), (9, 8)])
+    i.px('w', 4, 3)
+    i.px('w', 5, 3)
+    return i
+
+
+def mine16():
+    i = Icon(16)
+    i.line('k', 7, 1, 7, 14)
+    i.line('k', 1, 7, 14, 7)
+    i.line('k', 3, 3, 12, 12)
+    i.line('k', 12, 3, 3, 12)
+    i.oval('k', 3, 3, 12, 12)
+    i.fill('w', 5, 5, 6, 6)
+    return i
+
+
+def tetris16():
+    i = Icon(16)
+    def blk(c, x, y):
+        i.fill(c, x, y, x + 4, y + 4)
+        i.line('w', x, y, x + 3, y)
+        i.line('w', x, y, x, y + 3)
+        i.line('k', x + 4, y, x + 4, y + 4)
+        i.line('k', x, y + 4, x + 4, y + 4)
+    blk('R', 0, 1)
+    blk('R', 5, 1)
+    blk('R', 5, 6)
+    blk('B', 0, 11)
+    blk('B', 5, 11)
+    blk('B', 10, 11)
+    blk('y', 10, 6)
+    return i
+
+
+def mouse16():
+    i = Icon(16)
+    i.oval('w', 3, 2, 12, 15, outline='k')
+    i.fill('w', 4, 8, 11, 13)
+    i.line('k', 3, 8, 12, 8)
+    i.line('k', 7, 2, 7, 8)
+    i.fill('d', 8, 3, 10, 7)
+    i.line('k', 7, 0, 7, 2)
+    return i
+
+
+ICONS = [
+    ('terminal32', terminal32), ('editor32', editor32), ('calc32', calc32),
+    ('image32', image32), ('mine32', mine32), ('computer32', computer32),
+    ('radio_off12', lambda: radio12(False)), ('radio_on12', lambda: radio12(True)),
+    ('chip16', chip16), ('programs16', programs16), ('settings16', settings16),
+    ('help16', help16), ('shutdown16', shutdown16), ('terminal16', terminal16),
+    ('editor16', editor16), ('calc16', calc16), ('clock16', clock16),
+    ('image16', image16), ('world16', world16), ('mine16', mine16),
+    ('tetris16', tetris16), ('mouse16', mouse16),
+]
+
+
+def find_font(size):
+    for f in ['/usr/share/fonts/truetype/freefont/FreeSansBold.ttf',
+              '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf']:
+        if os.path.exists(f):
+            return ImageFont.truetype(f, size)
+    sys.exit('no bold font found for the banner')
+
+
+def banner(text, width):
+    """Text rotated to read bottom to top, 1 bit, `width` pixels wide.
+    Returns (height, rows of int bits, MSB = leftmost)."""
+    font = find_font(17)
+    l, t, r, b = font.getbbox(text)
+    im = Image.new('L', (r - l + 2, width), 0)
+    ImageDraw.Draw(im).text((1 - l, (width - (b - t)) // 2 - t), text, font=font, fill=255)
+    im = im.point(lambda v: 255 if v >= 110 else 0).rotate(90, expand=True)
+    rows = []
+    for y in range(im.height):
+        bits = 0
+        for x in range(width):
+            if im.getpixel((x, y)):
+                bits |= 1 << (15 - x)
+        rows.append(bits)
+    return im.height, rows
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = ['/* Generated by gen_icons.py: sxdesk icons, one character per pixel.',
+           ' * See gen_icons.py for the colour letters. */', '']
+    previews = []
+    for name, fn in ICONS:
+        ic = fn()
+        out.append('static const char ic_%s[] =' % name)
+        for row in ic.text():
+            out.append('\t"%s"' % row)
+        out[-1] += ';'
+        out.append('')
+        previews.append(ic)
+    h, rows = banner('SX-ELKS', 16)
+    out.append('/* Start menu banner, 16 pixels wide, text reads bottom to top */')
+    out.append('#define BANNER_H %d' % h)
+    out.append('static const unsigned short banner_bits[BANNER_H] = {')
+    for k in range(0, h, 8):
+        out.append('\t' + ' '.join('0x%04x,' % v for v in rows[k:k + 8]))
+    out.append('};')
+    with open(os.path.join(here, 'icons.h'), 'w') as f:
+        f.write('\n'.join(out) + '\n')
+
+    # preview sheet, 4x zoom
+    sheet = Image.new('RGB', (len(previews) * 36, 36), (192, 192, 192))
+    for k, ic in enumerate(previews):
+        rgb = Image.new('RGB', (ic.size, ic.size), (192, 192, 192))
+        for y in range(ic.size):
+            for x in range(ic.size):
+                v = ic.im.getpixel((x, y))
+                if v:
+                    rgb.putpixel((x, y), PAL[KEYS[v]])
+        sheet.paste(rgb, (k * 36 + 2, 2))
+    sheet = sheet.resize((sheet.width * 4, sheet.height * 4), Image.NEAREST)
+    sheet.save(os.path.join(os.environ.get('PREVIEW_DIR', '/tmp'), 'icons-preview.png'))
+
+
+if __name__ == '__main__':
+    main()

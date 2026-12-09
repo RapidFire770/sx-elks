@@ -1,0 +1,18 @@
+SX-ELKS: start the new desktop (sxdesk) instead of nxdsktop
+
+nxdsktop stays installed as a fallback; type it at the # prompt.
+
+diff --git a/elkscmd/rootfs_template/etc/profile b/elkscmd/rootfs_template/etc/profile
+index 30a1a52..979f021 100644
+--- a/elkscmd/rootfs_template/etc/profile
++++ b/elkscmd/rootfs_template/etc/profile
+@@ -15,7 +15,7 @@ umask 022
+ case "$0" in -*)
+ 	if test -f /tmp/.autodesk; then
+ 		rm -f /tmp/.autodesk
+-		exec nxdsktop
++		exec sxdesk
+ 	fi
+-	echo "Desktop: type nxdsktop. Ctrl+A or Start > Exit to terminal closes it."
++	echo "Desktop: type sxdesk (old one: nxdsktop). Ctrl+A closes it."
+ esac

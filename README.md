@@ -10,7 +10,7 @@ SX-ELKS is a set of patches, configuration and programs on top of
 [Microwindows/Nano-X](https://github.com/ghaerr/microwindows), pinned to
 known commits in `versions.env`.
 
-Status: phase 0. Nightly images build in GitHub Actions and boot on the Book386.
+Status: phase 1 (desktop shell). Nightly images build in GitHub Actions and boot on the Book386.
 
 ## Getting an image
 
@@ -24,8 +24,8 @@ tools/fetch-image.sh                       # keeps the old disk as hda.img.prev
 cd ~/Documents/Programming/Book386 && ./run.sh book386-generic
 ```
 
-It boots straight to the desktop. Ctrl+A, or Start > Exit to terminal,
-leaves it for a `#` prompt; `nxdsktop` starts it again.
+It boots straight to the desktop. Ctrl+A, or Start > Shut Down... >
+"Close the desktop", leaves it for a `#` prompt; `sxdesk` starts it again.
 
 ## Building
 
@@ -46,7 +46,7 @@ The image lands in `out/`.
 | `versions.env` | upstream ELKS and Microwindows commits |
 | `patches/elks/`, `patches/microwindows/` | our changes to upstream, applied in name order |
 | `overlay/` | files copied over the stock root filesystem (`/bootopts`, `bin/shutdown`, `bin/setmouse`) |
-| `src/` | our own programs, one folder each |
+| `src/` | our own programs, one folder each (`sxdesk` is the desktop) |
 | `tools/post-install.sh` | puts `overlay/` into the root tree during the image build |
 | `tests/qemu-harness.py` | boots an image headless in QEMU, types keys, takes screenshots |
 | `tools/fetch-image.sh` | download the nightly image into the 86Box VM |
@@ -57,7 +57,7 @@ The image lands in `out/`.
 ## Startup and memory
 
 - The console logs in as root by itself and the first login after boot
-  starts the desktop (`nxdsktop`). Leaving the desktop gives a `#` prompt;
+  starts the desktop (`sxdesk`). Leaving the desktop gives a `#` prompt;
   `exit` there logs in again without the desktop. To boot to the prompt
   instead, uncomment `desktop=off` in `/bootopts`. Telnet logins never
   start the desktop.
@@ -69,6 +69,24 @@ The image lands in `out/`.
   up, against 276K before.
 - `meminfo` shows conventional (Main) and extended (XMS) memory use, `df`
   shows the RAM disk.
+
+## Desktop
+
+`sxdesk` (in `src/sxdesk/`) is a Windows 95 style shell for Nano-X:
+
+- Teal desktop with icons; double-click to open (Terminal, Text Editor,
+  Calculator, Image Viewer, Minesweeper). Arrow keys and Enter work after
+  clicking the desktop; Space opens the Start menu.
+- Taskbar with a Start button, free memory and a 12-hour clock.
+- Start menu: Programs (every Nano-X program on the card), Settings (which
+  mouse to use, via `setmouse`), Help, and Shut Down... with Shut down,
+  Restart, or Close the desktop. Arrow keys, Enter and Esc work in it.
+- Every window gets Win95 colours and title bars (bold title, [X] button)
+  from `patches/microwindows/0002-win95-window-look.patch`.
+
+The icons are pixel art drawn by `src/sxdesk/gen_icons.py`, which writes
+`icons.h` (one letter per pixel, so small fixes can be made by hand). The old
+desktop, `nxdsktop`, is still on the card.
 
 ## Book386 fixes included
 
