@@ -28,6 +28,8 @@
 #include <fcntl.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/time.h>
+#include <sys/select.h>
 #include "nano-X.h"
 #ifdef ELKS
 #include <sys/ioctl.h>
@@ -204,11 +206,56 @@ static void sigterm(int sig)
 	exitwait();
 }
 
+/*
+ * Nano-X has gone (Ctrl+A, or /bin/shutdown stopped it). On ELKS the
+ * client library doesn't always notice a dead server and can wait for
+ * it forever, which left a blank screen and no prompt. So stop our
+ * programs and leave as soon as the server process ends.
+ */
+static void server_gone(void)
+{
+	signal(SIGCHLD, SIG_DFL);
+	signal(SIGTERM, SIG_IGN);
+	kill(-getpid(), SIGTERM);
+	while (waitpid(-1, NULL, 0) != -1)	/* let scripts that ignore it finish */
+		continue;
+	_exit(0);
+}
+
+static pid_t server_pid = -1;		/* Nano-X, if we started it */
+
 static void reaper(int sig)
 {
+	pid_t pid;
+
 	signal(SIGCHLD, reaper);
-	while (waitpid(-1, NULL, WNOHANG) > 0)
-		continue;
+	while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
+		if (pid == server_pid ||
+		    (server_pid < 0 && access(GR_NAMED_SOCKET, F_OK) < 0))
+			server_gone();
+	}
+}
+
+/* start Nano-X ourselves (not via GrOpen), so we know its process id */
+static void start_server(void)
+{
+	struct timeval tv;
+	int i;
+
+	if (access(GR_NAMED_SOCKET, F_OK) == 0)
+		return;			/* already running */
+	server_pid = vfork();
+	if (server_pid == 0) {
+		execl("/bin/nano-x", "nano-x", (char *)NULL);
+		_exit(1);
+	}
+	if (server_pid < 0)
+		return;
+	for (i = 0; i < 150 && access(GR_NAMED_SOCKET, F_OK) < 0; i++) {
+		tv.tv_sec = 0;		/* wait up to 15 s for its socket */
+		tv.tv_usec = 100000L;
+		select(0, NULL, NULL, NULL, &tv);
+	}
 }
 
 /* start BINDIR/prog with up to one argument */
@@ -232,6 +279,20 @@ static void run_sh(const char *cmd)
 {
 	if (vfork() == 0) {
 		execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+		_exit(1);
+	}
+}
+
+/*
+ * run a shell script. The ELKS kernel can't exec "#!" scripts (only the
+ * shell falls back to running them), so start /bin/sh with the script as
+ * its argument. $0 is then the script's path, which /bin/shutdown uses to
+ * tell shutdown from reboot.
+ */
+static void run_script(const char *path)
+{
+	if (vfork() == 0) {
+		execl("/bin/sh", "sh", path, (char *)NULL);
 		_exit(1);
 	}
 }
@@ -879,13 +940,11 @@ static void dlg_yes(void)
 
 	close_dialog();
 	switch (choice) {
-	case 0:			/* the wrappers close Nano-X, then halt/reboot */
-		unlink(GR_NAMED_SOCKET);
-		run("/bin/shutdown", NULL);
+	case 0:		/* the scripts close Nano-X, remove its socket, halt/reboot */
+		run_script("/bin/shutdown");
 		break;
 	case 1:
-		unlink(GR_NAMED_SOCKET);
-		run("/bin/reboot", NULL);
+		run_script("/bin/reboot");
 		break;
 	case 2:
 		sigterm(SIGTERM);
@@ -1085,6 +1144,9 @@ int main(int argc, char **argv)
 	signal(SIGTERM, sigterm);
 	signal(SIGHUP, SIG_IGN);
 	setsid();
+#ifdef ELKS
+	start_server();
+#endif
 
 	if (GrOpen() < 0) {
 		fprintf(stderr, "sxdesk: cannot open Nano-X\n");
