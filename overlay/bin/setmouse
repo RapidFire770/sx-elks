@@ -1,10 +1,13 @@
 #!/bin/sh
 # setmouse both|touchpad|ps2 - choose the mouse the Nano-X desktop uses.
 #   both      touchpad and PS/2 mouse together (default)
-#   touchpad  touchpad only (frees IRQ 12, e.g. for the network chip)
+#   touchpad  touchpad only (frees IRQ 12)
 #   ps2       PS/2 mouse only
 # Saves the choice in /bootopts; it applies from the next boot.
 # Ctrl+A always leaves the desktop, whatever the mouse does.
+# Shell built-ins only: grep/sed may not fit in memory with the desktop up.
+B=${BOOTOPTS:-/bootopts}
+T=/tmp/bootopts.new
 case "$1" in
 both)     t='#MOUSE_TYPE=ps2' p='#MOUSE_PS2=none'
           now='unset MOUSE_TYPE MOUSE_PS2' ;;
@@ -14,19 +17,19 @@ ps2)      t='MOUSE_TYPE=ps2'  p='#MOUSE_PS2=none'
           now='unset MOUSE_PS2; export MOUSE_TYPE=ps2' ;;
 *)        echo "usage: setmouse both|touchpad|ps2"; exit 1 ;;
 esac
-grep MOUSE_TYPE=ps2 /bootopts > /dev/null || {
-    echo "no MOUSE_TYPE line in /bootopts"; exit 1
-}
-sed -e "s/^#*MOUSE_TYPE=ps2.*/$t/" /bootopts > /tmp/bootopts.new
-if grep MOUSE_PS2=none /bootopts > /dev/null; then
-    sed -e "s/^#*MOUSE_PS2=none.*/$p/" /tmp/bootopts.new > /tmp/bootopts.2
-else
-    # /bootopts from an older image: add the line
-    cp /tmp/bootopts.new /tmp/bootopts.2
-    echo "$p" >> /tmp/bootopts.2
-fi
-cp /tmp/bootopts.2 /bootopts
-rm -f /tmp/bootopts.new /tmp/bootopts.2
+( while read l; do
+    case "$l" in MOUSE_PS2=*|"#MOUSE_PS2="*) exit 0 ;; esac
+  done; exit 1 ) < $B && hasp=1
+while read l; do
+    case "$l" in
+    MOUSE_TYPE=*|"#MOUSE_TYPE="*) echo "$t" ;;
+    MOUSE_PS2=*|"#MOUSE_PS2="*) echo "$p" ;;
+    *) echo "$l" ;;
+    esac
+done < $B > $T
+test -n "$hasp" || echo "$p" >> $T
+cp $T $B
+rm -f $T
 sync
 echo "Mouse set to $1 from the next boot."
 echo "To switch now, type:  $now"
