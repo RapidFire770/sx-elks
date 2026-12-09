@@ -24,7 +24,8 @@ tools/fetch-image.sh                       # keeps the old disk as hda.img.prev
 cd ~/Documents/Programming/Book386 && ./run.sh book386-generic
 ```
 
-Log in as `root` and run `nxdsktop`.
+It boots straight to the desktop. Ctrl+A, or Start > Exit to terminal,
+leaves it for a `#` prompt; `nxdsktop` starts it again.
 
 ## Building
 
@@ -52,6 +53,22 @@ The image lands in `out/`.
 | `tools/elks-remote.py` | run commands on / copy files to a networked SX-ELKS machine (telnet + FTP) |
 | `tools/expand-card.sh` | add a FAT32 data partition (mounted on `/data`) to the rest of a written CF card |
 | `patches/elks-viewer/` | bmpview fix, for when the OpenWatcom image viewers are added to the build |
+
+## Startup and memory
+
+- The console logs in as root by itself and the first login after boot
+  starts the desktop (`nxdsktop`). Leaving the desktop gives a `#` prompt;
+  `exit` there logs in again without the desktop. To boot to the prompt
+  instead, uncomment `desktop=off` in `/bootopts`. Telnet logins never
+  start the desktop.
+- The 16 MB is used: the kernel loads into the HMA (`hma=kernel`), the disk
+  cache is 1 MB of extended memory (`xms=on`, `xmsbuf=1024`) instead of 64K
+  of the 640K, and `/tmp` is a 2 MB RAM disk in extended memory, empty at
+  every boot (`tmpdisk=` in `/bootopts` sets the size in K, `0` keeps `/tmp`
+  on the card). In QEMU this leaves 386K of the 540K free with the desktop
+  up, against 276K before.
+- `meminfo` shows conventional (Main) and extended (XMS) memory use, `df`
+  shows the RAM disk.
 
 ## Book386 fixes included
 

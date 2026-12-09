@@ -24,6 +24,5 @@ done
 # mount point for the FAT32 data partition (see /etc/mount.cfg)
 mkdir -p "$root/data"
 
-# say at every login how to leave the desktop from the keyboard
-grep -q 'Ctrl+A' "$root/etc/profile" ||
-    echo 'echo "Desktop: nxdsktop (or nxstart). Ctrl+A closes the desktop."' >> "$root/etc/profile"
+# the desktop autostart and the login hint are in /etc/profile
+# (patches/elks/0004-boot-to-desktop-and-tmp-ramdisk.patch)
