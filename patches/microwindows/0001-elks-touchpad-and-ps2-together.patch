@@ -6,15 +6,33 @@ Nano-X on ELKS: touchpad and PS/2 mouse together, never refuse to start
 - If the serial mouse can't be opened, use the PS/2 mouse alone; if no
   mouse opens at all, run without a mouse instead of failing, so the
   desktop still comes up and Ctrl+A still quits it.
+- Put the second (PS/2) fd in raw tty mode too; otherwise ELKS's default
+  canonical mode ate 0x08/0x7F bytes and the pointer jumped and clicked.
+- Pointer speed: MOUSE_SCALE and MOUSE_THRESH environment variables;
+  ELKS default 3/2 (was 2/5), the touchpad felt slow.
 - PS/2 parsing: reject headers with overflow bits (also drops stray
   0xFA ACK / 0xAA bytes, which used to look like a right click) and use
   the 9-bit sign from the header.
 
 diff --git a/src/drivers/mou_ser.c b/src/drivers/mou_ser.c
-index ff9f949..aae8cad 100644
+index ff9f949..beee93e 100644
 --- a/src/drivers/mou_ser.c
 +++ b/src/drivers/mou_ser.c
-@@ -96,6 +96,7 @@ static int		state;		/* IDLE, XSET, ... */
+@@ -27,8 +27,13 @@
+ #define SGTTY		0	/* set to use sgtty serial port control*/
+ #define SLOW_CPU        0       /* =1 discard already-read mouse input on slow systems */
+ 
++#if ELKS
++#define	SCALE		3	/* SX-ELKS: the Book386 touchpad felt slow at 2/5 */
++#define	THRESH		2
++#else
+ #define	SCALE		2	/* default scaling factor for acceleration */
+ #define	THRESH		5	/* default threshhold for acceleration */
++#endif
+ 
+ #if TERMIOS
+ #include <termios.h>
+@@ -96,6 +101,7 @@ static int		state;		/* IDLE, XSET, ... */
  static int		wheel_release;	/* clear synthetic buttons after a burst */
  static int		wheel_ticks;	/* bounded extra detents from a single report */
  static int		buttons;	/* current mouse buttons pressed*/
@@ -22,7 +40,7 @@ index ff9f949..aae8cad 100644
  static int		availbuttons;	/* which buttons are available */
  static MWCOORD		xd;		/* change in x */
  static MWCOORD		yd;		/* change in y */
-@@ -117,6 +118,23 @@ static int		(*parse)();	/* parse routine */
+@@ -117,6 +123,23 @@ static int		(*parse)();	/* parse routine */
  #define PS2_MAX_BYTES  4            /* max read() w/o storing excess mouse data */
  int max_bytes = MS_MAX_BYTES;
  
@@ -46,7 +64,7 @@ index ff9f949..aae8cad 100644
  /* local routines*/
  static int  	MOU_Open(MOUSEDEVICE *pmd);
  static void 	MOU_Close(void);
-@@ -206,9 +224,48 @@ MOU_Open(MOUSEDEVICE *pmd)
+@@ -206,9 +229,60 @@ MOU_Open(MOUSEDEVICE *pmd)
  			EPRINTF("Mouse port %s already in use.\n", port);
  		else
  			EPRINTF("No %s mouse found on port %s (error %d).\n", type, port, errno);
@@ -83,8 +101,20 @@ index ff9f949..aae8cad 100644
 +		char *p2 = getenv("MOUSE_PS2");
 +		if (!p2 || strcmp(p2, "none")) {
 +			mou_ps2_fd = open(MOUSE_PS2, O_RDONLY | O_EXCL | O_NOCTTY | O_NONBLOCK);
-+			if (mou_ps2_fd >= 0)
++			if (mou_ps2_fd >= 0) {
++				/* raw bytes: the default tty modes (ICANON, ICRNL)
++				 * ate 0x08/0x7F as backspace and turned 0x0D into
++				 * 0x0A, so packets lost bytes and buttons fired */
++				struct termios t;
++				if (tcgetattr(mou_ps2_fd, &t) == 0) {
++					t.c_lflag &= ~(ECHO | ECHONL | ICANON | IEXTEN | ISIG);
++					t.c_iflag &= ~(ICRNL | INPCK | ISTRIP | IXON | BRKINT | IGNBRK);
++					t.c_cc[VMIN] = 0;
++					t.c_cc[VTIME] = 0;
++					tcsetattr(mou_ps2_fd, TCSANOW, &t);
++				}
 +				EPRINTF("Also using PS/2 mouse on %s\n", MOUSE_PS2);
++			}
 +			else
 +				EPRINTF("No PS/2 mouse port (error %d)\n", errno);
 +		}
@@ -95,7 +125,7 @@ index ff9f949..aae8cad 100644
  
  	/*
  	 * Note we don't check success for the tcget/setattr calls,
-@@ -287,6 +344,11 @@ MOU_Close(void)
+@@ -287,6 +361,11 @@ MOU_Close(void)
  	if (mouse_fd > 0)
  		close(mouse_fd);
  	mouse_fd = -1;
@@ -107,7 +137,25 @@ index ff9f949..aae8cad 100644
  }
  
  /*
-@@ -326,6 +388,20 @@ MOU_Read(MWCOORD *dx, MWCOORD *dy, MWCOORD *dz, int *bptr)
+@@ -306,6 +385,17 @@ MOU_GetDefaultAccel(int *pscale,int *pthresh)
+ {
+ 	*pscale = SCALE;
+ 	*pthresh = THRESH;
++#if ELKS
++	/* SX-ELKS: MOUSE_SCALE / MOUSE_THRESH tune pointer speed. Moves of more
++	 * than MOUSE_THRESH counts per report are multiplied by MOUSE_SCALE. */
++	{
++		char *e;
++		if ((e = getenv("MOUSE_SCALE")) != NULL && *e)
++			*pscale = atoi(e);
++		if ((e = getenv("MOUSE_THRESH")) != NULL && *e)
++			*pthresh = atoi(e);
++	}
++#endif
+ }
+ 
+ /*
+@@ -326,6 +416,20 @@ MOU_Read(MWCOORD *dx, MWCOORD *dy, MWCOORD *dz, int *bptr)
  		*dx = *dy = *dz = 0;
  		goto report;
  	}
@@ -128,7 +176,7 @@ index ff9f949..aae8cad 100644
  read_more:
  
  	/*
-@@ -383,6 +459,10 @@ report:
+@@ -383,6 +487,10 @@ report:
  				b |= MWBUTTON_SCROLLUP;
  				wheel_release = !++wheel_ticks;
  			}
@@ -139,7 +187,7 @@ index ff9f949..aae8cad 100644
  			*bptr = b;
  #if SLOW_CPU
  {
-@@ -523,30 +603,56 @@ ParsePS2(int byte)
+@@ -523,30 +631,56 @@ ParsePS2(int byte)
  {
  	switch (state) {
  		case IDLE:

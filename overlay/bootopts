@@ -17,6 +17,9 @@ MOUSE_PORT=/dev/ttyS1
 # setmouse both|touchpad|ps2 edits the two lines below
 #MOUSE_TYPE=ps2
 #MOUSE_PS2=none
+# pointer speed: moves over THRESH counts are multiplied by SCALE
+#MOUSE_SCALE=3
+#MOUSE_THRESH=2
 # flush the disk cache every 30 s (ELKS default: never), safer on power-off
 sync=30
 #DEBUG_PORT=none
