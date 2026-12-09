@@ -17,8 +17,6 @@ enabled and no IRQ 12 ever came: the PS/2 mouse stayed dead.
 - 60 reports/s instead of 100: less interrupt load on a 386
 
 diff --git a/elks/arch/i86/drivers/char/mouse-ps2.c b/elks/arch/i86/drivers/char/mouse-ps2.c
-index ff7ee5d..a536c58 100644
-diff --git a/elks/arch/i86/drivers/char/mouse-ps2.c b/elks/arch/i86/drivers/char/mouse-ps2.c
 index ff7ee5d..55e53cc 100644
 --- a/elks/arch/i86/drivers/char/mouse-ps2.c
 +++ b/elks/arch/i86/drivers/char/mouse-ps2.c
