@@ -5,13 +5,27 @@
 #   netsetup off      don't start networking at boot
 #   netsetup detect   find the network chip's IRQ and port (nicinfo) and save them
 # on/off/detect apply from the next boot (or now with: net stop; net start).
-B=/bootopts
+# Shell built-ins only for editing: with the desktop and network running
+# there is often not enough memory left to load grep or sed.
+B=${BOOTOPTS:-/bootopts}
 T=/tmp/bootopts.new
 
-# set_line <pattern> <new line>: replace a (maybe commented) line, or add it
+# has_line <key>: is there a line "key..." or "#key..."?
+has_line() {
+    ( while read l; do
+        case "$l" in "$1"*|"#$1"*) exit 0 ;; esac
+      done; exit 1 ) < $B
+}
+
+# set_line <key> <new line>: replace the (maybe commented) line, or add it
 set_line() {
-    if grep "^#*$1" $B > /dev/null; then
-        sed -e "s/^#*$1.*/$2/" $B > $T
+    if has_line "$1"; then
+        while read l; do
+            case "$l" in
+            "$1"*|"#$1"*) echo "$2" ;;
+            *) echo "$l" ;;
+            esac
+        done < $B > $T
     else
         cp $B $T
         echo "$2" >> $T
@@ -22,8 +36,9 @@ set_line() {
 
 case "$1" in
 "")
-    grep "^#*ne0=" $B
-    grep "^#*net=" $B
+    while read l; do
+        case "$l" in ne0=*|"#ne0="*|net=*|"#net="*) echo "$l" ;; esac
+    done < $B
     ifconfig 2>/dev/null || echo "network not running (netsetup on, then reboot or: net start)"
     exit 0 ;;
 on)
