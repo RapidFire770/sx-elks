@@ -63,6 +63,8 @@ The image lands in `out/`.
   `setmouse touchpad` or `setmouse ps2` limits the desktop to one of them;
   `setmouse both` goes back to the default. If no mouse can be opened the
   desktop still starts, keyboard only.
+- Pointer speed: `MOUSE_SCALE` (default 3) and `MOUSE_THRESH` (default 2)
+  in `/bootopts`, or to try values: `MOUSE_SCALE=4 MOUSE_THRESH=1 nxstart`.
 - The PS/2 mouse driver waits long enough for a real keyboard controller
   (it was only tested on emulators upstream). `dmesg | grep psaux` shows
   whether the mouse answered.

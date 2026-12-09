@@ -15,9 +15,12 @@ enabled and no IRQ 12 ever came: the PS/2 mouse stayed dead.
   and on gaps, so one lost byte can't shift all later packets (the
   pointer jumped about on the Book386)
 - 60 reports/s instead of 100: less interrupt load on a 386
+- open /dev/psaux in raw tty mode: the default canonical mode ate 0x08
+  (the commonest header byte) and 0x7F as erase characters and turned
+  0x0D into 0x0A, causing jumps and phantom clicks
 
 diff --git a/elks/arch/i86/drivers/char/mouse-ps2.c b/elks/arch/i86/drivers/char/mouse-ps2.c
-index ff7ee5d..55e53cc 100644
+index ff7ee5d..41866ee 100644
 --- a/elks/arch/i86/drivers/char/mouse-ps2.c
 +++ b/elks/arch/i86/drivers/char/mouse-ps2.c
 @@ -18,7 +18,17 @@
@@ -132,7 +135,7 @@ index ff7ee5d..55e53cc 100644
  }
  
  static void ps2_mouse_disable(void)
-@@ -93,13 +138,35 @@ static void ps2_mouse_disable(void)
+@@ -93,13 +138,36 @@ static void ps2_mouse_disable(void)
  
  static void ps2_mouse_enable(void)
  {
@@ -161,7 +164,8 @@ index ff7ee5d..55e53cc 100644
 + * shift every following packet by one, so the pointer jumped about.
 + * A header byte always has bit 3 set and no overflow bits; a gap of more
 + * than one clock tick inside a packet means bytes were lost (the three
-+ * bytes of a packet arrive within about 3 ms).
++ * bytes of a packet arrive within about 3 ms). Packets with the X/Y
++ * overflow bits set are read in full and then dropped.
 + */
 +static unsigned char pkt[3];
 +static int pkt_pos;
@@ -170,7 +174,7 @@ index ff7ee5d..55e53cc 100644
  static void ps2_irq(int irq, struct pt_regs *regs)
  {
      struct ch_queue *q = &ttys[NR_CONSOLES + NR_PTYS + NR_SERIAL].inq;
-@@ -108,7 +175,20 @@ static void ps2_irq(int irq, struct pt_regs *regs)
+@@ -108,7 +176,21 @@ static void ps2_irq(int irq, struct pt_regs *regs)
      /* Read all available mouse bytes */
      while ((inb(STATUS) & (OBUF_FULL | ABUF_FULL)) == (OBUF_FULL | ABUF_FULL)) {
          c = inb(DATA);
@@ -178,12 +182,13 @@ index ff7ee5d..55e53cc 100644
 +        if (pkt_pos && jiffies - pkt_time > 1)
 +            pkt_pos = 0;                    /* stale partial packet */
 +        pkt_time = jiffies;
-+        if (pkt_pos == 0 && ((c & 0x08) == 0 || (c & 0xc0)))
++        if (pkt_pos == 0 && (c & 0x08) == 0)
 +            continue;                       /* not a header, resync */
 +        pkt[pkt_pos++] = c;
 +        if (pkt_pos == 3) {
 +            pkt_pos = 0;
-+            if (q->size - q->len >= 3) {    /* whole packet or nothing */
++            /* overflowed packets are dropped whole, keeping byte sync */
++            if (!(pkt[0] & 0xc0) && q->size - q->len >= 3) {
 +                chq_addch_nowakeup(q, pkt[0]);
 +                chq_addch_nowakeup(q, pkt[1]);
 +                chq_addch_nowakeup(q, pkt[2]);
@@ -192,11 +197,15 @@ index ff7ee5d..55e53cc 100644
      }
  
      if (q->len)
-@@ -137,6 +217,7 @@ static int ps2_open(struct tty *tty)
+@@ -137,6 +219,11 @@ static int ps2_open(struct tty *tty)
      }
  
      tty->usecount = 1;
 +    pkt_pos = 0;
++    /* raw bytes: the default tty modes (ICANON, ICRNL) would eat 0x08/0x7F
++     * as erase characters and turn 0x0D into 0x0A, corrupting packets */
++    tty->termios.c_iflag &= ~(ICRNL | BRKINT);
++    tty->termios.c_lflag &= ~(ISIG | ICANON | ECHO | ECHOE);
      ps2_mouse_enable();
  
      return 0;
