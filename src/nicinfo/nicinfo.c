@@ -8,6 +8,8 @@
  * Prints the matching /bootopts line for ELKS's ne0 driver and warns
  * when the IRQ clashes with the touchpad (IRQ 3) or the PS/2 mouse (IRQ 12).
  *
+ * "nicinfo -q" prints just "IRQ PORT" (used by netsetup).
+ *
  * Only reads, apart from switching the chip's register page and back.
  * Run it before "net start" (or after "net stop").
  */
@@ -52,10 +54,11 @@ static int realtek_id(unsigned base)
     return (id1 == 'p' || id1 == 'C')? id1: 0;
 }
 
-int main(void)
+int main(int ac, char **av)
 {
     unsigned base;
     int found = 0;
+    int quiet = (ac > 1 && !strcmp(av[1], "-q"));  /* print "IRQ PORT" only */
 
     for (base = 0x200; base <= 0x3e0; base += 0x20) {
         unsigned char cr, c0, c1, c3, mac[6];
@@ -76,6 +79,10 @@ int main(void)
         outb(cr, base);                     /* back to page 0 */
 
         irq = irqs[(c1 >> 4) & 7];
+        if (quiet) {
+            printf("%d 0x%x\n", irq, base);
+            return 0;
+        }
         printf("RTL80%s found at I/O 0x%x\n", (id == 'p')? "19AS": "29 (emulator)", base);
         printf("  CONFIG0 %02x  CONFIG1 %02x  CONFIG3 %02x\n", c0, c1, c3);
         printf("  set up for I/O 0x%x, IRQ %d (IRQ output %s)\n",
@@ -92,7 +99,7 @@ int main(void)
             printf("  WARNING: IRQ 12 is the PS/2 mouse; mouse and network can't both run.\n");
         printf("Line for /bootopts:\n  ne0=%d,0x%x,,0x80\n", irq, base);
     }
-    if (!found)
+    if (!found && !quiet)
         printf("No RTL8019AS found at 0x200-0x3E0 (stop networking first: net stop)\n");
     return !found;
 }

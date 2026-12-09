@@ -75,6 +75,7 @@ The image lands in `out/`.
 - `nicinfo`: finds the RTL8019AS network chip and prints its I/O port, IRQ
   and MAC address, plus the `ne0=` line for `/bootopts`. Warns if the IRQ
   clashes with the touchpad (3) or the PS/2 mouse (12).
+- `netsetup`: network on/off at boot, and chip detection (see below).
 
 ## Network and remote access
 
@@ -82,15 +83,14 @@ The Book386 has an RTL8019AS (NE2000) on its RJ45 port. ELKS drives it as
 `ne0` and runs `telnetd` and `ftpd` when networking starts. There is no ssh,
 so keep it on a trusted home network and give root a password (`passwd`).
 
-1. Plug in the cable and boot. Run `nicinfo`.
-2. Put its `ne0=` line in `/bootopts` (`vi /bootopts`) and uncomment
-   `net=ne0`, or start by hand with `net start ne0`. DHCP is used unless
-   `LOCALIP=` is set.
-3. `ifconfig` shows the address the router gave it.
+Networking is on by default, set for the Book386's chip (IRQ 9, port 0x300),
+using DHCP. Plug in the cable and boot; `netsetup` shows the address.
 
-ELKS's ne0 defaults to IRQ 12, the same as the PS/2 mouse. If `nicinfo`
-says the chip is on IRQ 12, run `setmouse touchpad` so the desktop leaves
-IRQ 12 to the network.
+- `netsetup on` / `netsetup off`: start networking at boot, or not.
+- `netsetup detect`: find the chip's IRQ and port with `nicinfo` and save
+  them (for other machines; run `net stop` first).
+- A fixed address instead of DHCP: set `LOCALIP=`, `GATEWAY=` and
+  `NETMASK=` in `/bootopts`.
 
 From another machine on the network, `tools/elks-remote.py` logs in over
 telnet and runs commands, and copies files with FTP:
