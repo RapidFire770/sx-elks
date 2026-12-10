@@ -1,0 +1,58 @@
+SX-ELKS kernel fixes from the first real-laptop test of the PM image:
+- pmode.c: get the 8x16 text font from the video BIOS (INT 10h AX=1130h,
+  BH=6) for Nano-X to reload when it leaves graphics mode. The INT 43h
+  vector used before points at the 8x8 font on the Book386's AMIBIOS +
+  Cirrus BIOS (QEMU's points at an 8x16 one), so closing the desktop
+  showed a screen of garbage characters.
+- af_unix.h: NSOCKETS_UNIX 16 -> 24. Each Nano-X program uses two UNIX
+  sockets plus one for the server, so 16 allowed only 7 programs with the
+  desktop. The 8th program's connect waited forever while the server spun
+  at 100% CPU on failed accept() calls: the "crawl" when opening
+  Minesweeper. Each socket in use costs 170 bytes of kernel heap.
+
+diff --git a/elks/arch/i86/mm/pmode.c b/elks/arch/i86/mm/pmode.c
+index cb8ffa54..279518e7 100644
+--- a/elks/arch/i86/mm/pmode.c
++++ b/elks/arch/i86/mm/pmode.c
+@@ -193,9 +193,25 @@ void pm_early_init(void)
+     desc_set(SEL_KDATA_EXEC, data_base, 65536, DESC_KCODE);
+ 
+     /* Create selector for graphics restore of text mode ROM font and store in BDA:00F0 */
+-    unsigned long __far *int43 = _MK_FP(0, 0x43 << 2);  /* INT 43 location of ROM font */
+-    unsigned seg = _FP_SEG(*int43);
+-    unsigned off = _FP_OFF(*int43);
++    /* SX-ELKS: ask the video BIOS for its 8x16 font (INT 10h AX=1130h BH=6),
++     * as the real-mode path in vga-hwinit.c does. INT 43h, used before, points
++     * at the 8x8 font in text mode on real VGA BIOSes (AMIBIOS + Cirrus on the
++     * Book386), so leaving the desktop showed every character as halves of two
++     * 8x8 glyphs: a screen of garbage. QEMU did not show the problem. */
++    unsigned seg, off, bx = 0x0600;
++    __asm__ __volatile__ (
++        "pushw %%bp\n\t"          /* INT 10h/1130h returns the font in ES:BP */
++        "pushw %%es\n\t"
++        "int $0x10\n\t"
++        "movw %%es, %%ax\n\t"
++        "movw %%bp, %%dx\n\t"
++        "popw %%es\n\t"
++        "popw %%bp"
++        : "=a"(seg), "=d"(off), "+b"(bx)
++        : "0"(0x1130)
++        : "cx", "cc", "memory"
++    );
++    clr_irq();                              /* BIOS call may re-enable IF */
+     desc_set(SEL_ROMFONT, (addr_t)seg << 4, 65536L, DESC_KDATA);
+     unsigned long __far *bda_romfont = _MK_FP(SEG_BIOSDATA, 0xF0);
+     *bda_romfont = (unsigned long)_MK_FP(SEL_ROMFONT, off);
+diff --git a/elks/net/unix/af_unix.h b/elks/net/unix/af_unix.h
+index 9658620a..afa51531 100644
+--- a/elks/net/unix/af_unix.h
++++ b/elks/net/unix/af_unix.h
+@@ -3,7 +3,7 @@
+ 
+ #include <linuxmt/un.h>
+ 
+-#define NSOCKETS_UNIX 16
++#define NSOCKETS_UNIX 24      /* SX-ELKS: was 16 = Nano-X server + 7 programs */
+ 
+ #define UN_DATA(SOCK) ((struct unix_proto_data *)(SOCK)->data)
+ #define UN_BUF_SIZE 128      /* must be power of 2 */

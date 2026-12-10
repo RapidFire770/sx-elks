@@ -620,18 +620,56 @@ static void draw_wallpaper(int ex, int ey, int ew, int eh)
 
 /* ---------- taskbar ---------- */
 
+/*
+ * 1 when the kernel runs in protected mode (the PM image), where programs
+ * are also loaded into extended memory (XMS). The real-mode kernel uses XMS
+ * only for its disk cache and /tmp, so there programs get main memory only.
+ */
+static int running_pm(void)
+{
+#ifdef ELKS
+	unsigned int flags, msw;
+
+	/* FLAGS bits 12-15 stay set on an 8086/8088/V20: no SMSW there */
+	__asm__ __volatile__ (
+		"pushf\n\t"
+		"pushf\n\t"
+		"pop %%ax\n\t"
+		"and $0x0fff, %%ax\n\t"
+		"push %%ax\n\t"
+		"popf\n\t"
+		"pushf\n\t"
+		"pop %%ax\n\t"
+		"popf"
+		: "=a" (flags) : : "cc");
+	if ((flags & 0xF000) == 0xF000)
+		return 0;
+	__asm__ __volatile__ (".byte 0x0f, 0x01, 0xe0"	/* smsw %ax */
+		: "=a" (msw));
+	return msw & 1;
+#else
+	return 0;
+#endif
+}
+
 static void update_memory(void)
 {
 #ifdef ELKS
-	static int fd = -1;
+	static int fd = -1, pm = -1;
 	struct mem_usage mu;
 
+	if (pm < 0)
+		pm = running_pm();
 	if (fd < 0)
 		fd = open("/dev/kmem", O_RDONLY);
 	mem_valid = fd >= 0 && ioctl(fd, MEM_GETUSAGE, &mu) == 0;
 	if (mem_valid) {
 		mem_total = mu.main_used + mu.main_free;
 		mem_free = mu.main_free;
+		if (pm) {		/* new programs can go in XMS too */
+			mem_total += mu.xms_used + mu.xms_free;
+			mem_free += mu.xms_free;
+		}
 	}
 #endif
 }
@@ -644,7 +682,11 @@ static void tray_text(char *buf, int size)
 
 	if (h == 0)
 		h = 12;
-	if (mem_valid)
+	if (mem_valid && mem_free >= 1024)	/* PM image: e.g. "11.8M free" */
+		snprintf(buf, size, "%u.%uM free   %d:%02d %s", mem_free / 1024,
+			(mem_free % 1024) * 10 / 1024, h, tm->tm_min,
+			tm->tm_hour < 12 ? "AM" : "PM");
+	else if (mem_valid)
 		snprintf(buf, size, "%uK free   %d:%02d %s", mem_free, h, tm->tm_min,
 			tm->tm_hour < 12 ? "AM" : "PM");
 	else
@@ -679,7 +721,7 @@ static void draw_tray(void)
 }
 
 /* buttons for the open windows, between the Start button and the tray */
-#define MAXTASKS	8
+#define MAXTASKS	12		/* the PM image runs up to ~10 programs */
 #define TASK_TITLE	24
 #define TASK_X0		(START_X + START_W + 4)
 
