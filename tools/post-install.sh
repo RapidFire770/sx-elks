@@ -21,6 +21,13 @@ for name in reboot poweroff; do
     ln "$root/bin/shutdown" "$root/bin/$name"
 done
 
+# protected-mode test image: more programs at once. 24 is the most the
+# kernel heap holds with the 1 MB XMS disk cache (32 panics at boot).
+if [ "${SX_VARIANT:-rm}" = pm ]; then
+    sed -i 's/^#task=16 .*/task=24 # PM image: up to 24 programs/' "$root/bootopts"
+    grep -q '^task=24' "$root/bootopts"
+fi
+
 # mount point for the FAT32 data partition (see /etc/mount.cfg)
 mkdir -p "$root/data"
 
