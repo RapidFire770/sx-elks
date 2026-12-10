@@ -237,11 +237,15 @@ static void server_gone(void)
 	_exit(0);
 }
 
-static pid_t server_pid = -1;		/* Nano-X, if we started it */
+/*
+ * Process ids are kept in an int: ELKS's pid_t is unsigned, so waitpid's
+ * -1 (no children left) would otherwise look like a real process.
+ */
+static int server_pid = -1;		/* Nano-X, if we started it */
 
 static void reaper(int sig)
 {
-	pid_t pid;
+	int pid;
 
 	signal(SIGCHLD, reaper);
 	while ((pid = waitpid(-1, NULL, WNOHANG)) > 0) {
