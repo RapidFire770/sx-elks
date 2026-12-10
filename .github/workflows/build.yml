@@ -10,6 +10,14 @@ permissions:
 jobs:
   image:
     runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: rm     # the everyday image, real-mode kernel
+            image: sx-elks-hd64.img
+          - variant: pm     # protected-mode kernel test image
+            image: sx-elks-pm-hd64.img
     steps:
       - uses: actions/checkout@v4
 
@@ -37,12 +45,12 @@ jobs:
           key: cross-${{ hashFiles('versions.env') }}
 
       - name: build
-        run: ./build.sh
+        run: SX_VARIANT=${{ matrix.variant }} ./build.sh
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sx-elks-hd64.img
-          path: out/sx-elks-hd64.img
+          name: ${{ matrix.image }}
+          path: out/${{ matrix.image }}
 
       - name: publish nightly
         if: github.ref == 'refs/heads/main'
@@ -51,4 +59,4 @@ jobs:
         run: |
           gh release view nightly >/dev/null 2>&1 ||
             gh release create nightly --prerelease --title "SX-ELKS nightly" --notes "Latest build of main."
-          gh release upload nightly out/sx-elks-hd64.img --clobber
+          gh release upload nightly out/${{ matrix.image }} --clobber
