@@ -1,0 +1,171 @@
+Nano-X WIN95UI: minimize button, disabled maximize button
+
+- Title bars with a close box (and without NORESIZE) get Win95 [_] and
+  [□] buttons left of [X].
+- [_] unmaps the frame (container) only, so the program's own window stays
+  mapped. That is how the sxdesk taskbar tells a minimized window from one
+  its program hid; the taskbar maps the frame again to restore it.
+- [□] is drawn disabled: no ELKS Nano-X program handles a resize yet.
+
+diff --git a/src/include/nanowm.h b/src/include/nanowm.h
+index 35c751f..34fa1ad 100644
+--- a/src/include/nanowm.h
++++ b/src/include/nanowm.h
+@@ -33,6 +33,16 @@
+ #define CYCLOSEBOX	14				/* height of closebox*/
+ #define CXFRAME		(CXBORDER*2)	/* width of frame*/
+ #define CYFRAME		(CYBORDER*2)	/* height of frame*/
++/*
++ * Minimize box: left of the (disabled) maximize box, which is 2 pixels left
++ * of the close box. Only on windows with a close box and without NORESIZE.
++ * x is the container width; returns the box's x in container coords.
++ */
++#define WIN95_MINMAX	1
++#define CXMINBOX	16
++#define CLOSEBOX_X(w, cxb)	((w) - CXCLOSEBOX - (cxb) - 2)
++#define MAXBOX_X(w, cxb)	(CLOSEBOX_X(w, cxb) - 2 - CXMINBOX)
++#define MINBOX_X(w, cxb)	(MAXBOX_X(w, cxb) - CXMINBOX)
+ #elif NUKLEARUI						/* draw window frames/colors to match Nuklear style*/
+ #if ELKS
+ #define SCHEME_NUK16 1              /* 16 color nuklear! */
+@@ -109,6 +119,9 @@ struct windowlist {
+ 	int type;			/* What kind of window this is */
+ 	int sizing;			/* True if in the middle of a sizing request */
+ 	int close;			/* Close button pressed*/
++#if WIN95_MINMAX
++	int minimize;			/* Minimize button pressed*/
++#endif
+ 	int active;			/* Whether this window is active or not */
+ 	void *data;			/* Data associated with this window */
+ 	struct windowlist *next; /* The next window in the list */
+diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
+index 3a748eb..bd2e2d7 100644
+--- a/src/nanox/nxpaintnc.c
++++ b/src/nanox/nxpaintnc.c
+@@ -81,6 +81,30 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
+ 		GrLine(id, gc, cx+1, cy, cx+7, cy+6);
+ 		GrLine(id, gc, cx+6, cy, cx, cy+6);
+ 		GrLine(id, gc, cx+7, cy, cx+1, cy+6);
++
++		if (!(props & GR_WM_PROPS_NORESIZE)) {
++			/* maximize box, disabled: ELKS programs can't resize yet*/
++			bx -= 2 + CXMINBOX;
++			GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNFACE));
++			GrFillRect(id, gc, bx, by, CXMINBOX, CYCLOSEBOX);
++			nxDraw3dOutset(id, bx, by, CXMINBOX, CYCLOSEBOX);
++			cx = bx + 3;
++			cy = by + 2;
++			GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNHIGHLIGHT));
++			GrRect(id, gc, cx+1, cy+1, 9, 9);
++			GrLine(id, gc, cx+1, cy+2, cx+9, cy+2);
++			GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_GRAYTEXT));
++			GrRect(id, gc, cx, cy, 9, 9);
++			GrLine(id, gc, cx, cy+1, cx+8, cy+1);
++
++			/* minimize box*/
++			bx -= CXMINBOX;
++			GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNFACE));
++			GrFillRect(id, gc, bx, by, CXMINBOX, CYCLOSEBOX);
++			nxDraw3dOutset(id, bx, by, CXMINBOX, CYCLOSEBOX);
++			GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNTEXT));
++			GrFillRect(id, gc, bx + 4, by + 9, 6, 2);
++		}
+ 	}
+ 	y += CYCAPTION;
+ 
+diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
+index 27dcbe8..9b88ee6 100644
+--- a/src/nanox/wmaction.c
++++ b/src/nanox/wmaction.c
+@@ -138,6 +138,21 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+ 			window->close = GR_TRUE;
+       		return;
+ 		}
++#if WIN95_MINMAX
++		/* minimize box: minimize on button up*/
++		if (!(info.props & GR_WM_PROPS_NORESIZE)) {
++			r.x = MINBOX_X(info.width, cxborder);
++			r.width = CXMINBOX;
++			if (PtInRect(&r, event->x, event->y)) {
++				window->minimize = GR_TRUE;
++				return;
++			}
++			/* the maximize box is disabled: ignore clicks on it*/
++			r.x = MAXBOX_X(info.width, cxborder);
++			if (PtInRect(&r, event->x, event->y))
++				return;
++		}
++#endif
+ 	}
+ 
+ 	/* 
+@@ -299,8 +314,28 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+         		return;
+       		}
+ 		}
++#if WIN95_MINMAX
++		/*
++		 * Minimize: unmap the container only. The client stays mapped,
++		 * which is how a taskbar (sxdesk) tells a minimized window from
++		 * one its program hid; the taskbar maps the container again.
++		 */
++		if (window->minimize == GR_TRUE) {
++			r.x = MINBOX_X(info.width, cxborder);
++			r.width = CXMINBOX;
++			window->minimize = GR_FALSE;
++			if (PtInRect(&r, event->x, event->y)) {
++				GrUnmapWindow(window->wid);
++				GrSetFocus(GR_ROOT_WINDOW_ID);
++				return;
++			}
++		}
++#endif
+ 	}
+ 	window->close = GR_FALSE;
++#if WIN95_MINMAX
++	window->minimize = GR_FALSE;
++#endif
+ 
+ 	if(window->active) {
+ #if OUTLINE_MOVE
+diff --git a/src/nanox/wmclients.c b/src/nanox/wmclients.c
+index 9214904..15e92d1 100644
+--- a/src/nanox/wmclients.c
++++ b/src/nanox/wmclients.c
+@@ -126,6 +126,10 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+ 	window.pid = GR_ROOT_WINDOW_ID;
+ 	window.type = WINDOW_TYPE_CONTAINER;
+ 	window.sizing = GR_FALSE;
++#if WIN95_MINMAX
++	window.close = GR_FALSE;
++	window.minimize = GR_FALSE;
++#endif
+ 	window.active = 0;
+ 	window.data = NULL;
+ 	window.clientid = wid;
+@@ -150,6 +154,10 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+ 	window.pid = pid;
+ 	window.type = WINDOW_TYPE_CLIENT;
+ 	window.sizing = GR_FALSE;
++#if WIN95_MINMAX
++	window.close = GR_FALSE;
++	window.minimize = GR_FALSE;
++#endif
+ 	window.active = 0;
+ 	window.clientid = 0;
+ 	window.data = NULL;
+diff --git a/src/nanox/wmevents.c b/src/nanox/wmevents.c
+index 7cb683f..65b2a07 100644
+--- a/src/nanox/wmevents.c
++++ b/src/nanox/wmevents.c
+@@ -23,6 +23,10 @@ void wm_init(void)
+ 		window.type = WINDOW_TYPE_ROOT;
+ 		window.clientid = 1;
+ 		window.sizing = GR_FALSE;
++#if WIN95_MINMAX
++		window.close = GR_FALSE;
++		window.minimize = GR_FALSE;
++#endif
+ 		window.active = 0;
+ 		window.data = NULL;
+ 		wm_add_window(&window);

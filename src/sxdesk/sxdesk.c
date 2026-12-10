@@ -15,6 +15,11 @@
  *   menu   the Start menu, made when opened, destroyed when closed
  *   sub    a submenu of the Start menu
  *   dlg    the Shut Down dialog
+ *   rdlg   the Run box
+ *
+ * The taskbar has a button for each window the WM framed (found by
+ * walking the root's children); clicking it brings the window to the
+ * front, minimizes it if it already is in front, or restores it.
  *
  * Keys: with the Start menu open, Up/Down/Left/Right, Enter and Esc
  * work. In the Shut Down dialog, Up/Down pick, Enter is Yes, Esc is No.
@@ -73,7 +78,8 @@
 
 /* ---------- actions ---------- */
 
-enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_MOUSE };
+enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_MOUSE,
+	A_RUNBOX, A_LOOK, A_WALL };
 
 struct mitem {
 	const char *label;
@@ -95,16 +101,25 @@ static const struct mitem programs_menu[] = {
 	{ "Tetris",       ic_tetris16,   A_RUN,   0, "nxtetris" },
 };
 
+/* items without an icon show a check mark when they are the current choice */
 static const struct mitem settings_menu[] = {
-	{ "Mouse: Touchpad + PS/2", ic_mouse16, A_MOUSE, 0, "both" },
-	{ "Mouse: Touchpad only",   ic_mouse16, A_MOUSE, 0, "touchpad" },
-	{ "Mouse: PS/2 only",       ic_mouse16, A_MOUSE, 0, "ps2" },
+	{ "Mouse: Touchpad + PS/2",   ic_mouse16, A_MOUSE, 0, "both" },
+	{ "Mouse: Touchpad only",     ic_mouse16, A_MOUSE, 0, "touchpad" },
+	{ "Mouse: PS/2 only",         ic_mouse16, A_MOUSE, 0, "ps2" },
+	{ NULL,                       NULL,       A_SEP,   0, NULL },
+	{ "Terminal: Black on white", NULL,       A_LOOK,  0, "white" },
+	{ "Terminal: White on black", NULL,       A_LOOK,  0, "black" },
+	{ "Terminal: Green on black", NULL,       A_LOOK,  0, "green" },
+	{ NULL,                       NULL,       A_SEP,   0, NULL },
+	{ "Wallpaper: Earth",         NULL,       A_WALL,  0, "earth" },
+	{ "Wallpaper: None",          NULL,       A_WALL,  0, "none" },
 };
 
 static const struct mitem start_menu[] = {
 	{ "Programs",      ic_programs16, A_SUB,      0, NULL },
 	{ "Settings",      ic_settings16, A_SUB,      1, NULL },
 	{ "Help",          ic_help16,     A_HELP,     0, NULL },
+	{ "Run...",        ic_run16,      A_RUNBOX,   0, NULL },
 	{ NULL,            NULL,          A_SEP,      0, NULL },
 	{ "Shut Down...",  ic_shutdown16, A_SHUTDOWN, 0, NULL },
 };
@@ -147,7 +162,7 @@ static const char help_text[] =
 
 /* ---------- state ---------- */
 
-static GR_WINDOW_ID desk, bar, dlg;
+static GR_WINDOW_ID desk, bar, dlg, rdlg;
 static GR_GC_ID gc, gcb;		/* gc: text etc, gcb: bitmaps */
 static int scr_w, scr_h;
 
@@ -425,6 +440,180 @@ static int in_rect(int x, int y, int rx, int ry, int rw, int rh)
 	return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
 
+/* ---------- settings ---------- */
+
+#define LOOK_FILE	"/etc/nxterm.look"	/* read by nxterm too */
+#define WALL_FILE	"/etc/sxdesk.wall"
+#define WALL_DIR	"/lib/sxdesk/"
+
+static char term_look[8] = "white";
+static char wall_name[12] = "earth";
+
+/* first word of a small file into buf, if there is one */
+static void load_word(const char *path, char *buf, int size)
+{
+	char tmp[16];
+	int fd = open(path, O_RDONLY), n, i;
+
+	if (fd < 0)
+		return;
+	n = read(fd, tmp, sizeof(tmp) - 1);
+	close(fd);
+	if (n <= 0)
+		return;
+	tmp[n] = '\0';
+	for (i = 0; i < size - 1 && tmp[i] > ' '; i++)
+		buf[i] = tmp[i];
+	if (i)
+		buf[i] = '\0';
+}
+
+static void save_word(const char *path, const char *word)
+{
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	if (fd < 0)
+		return;
+	write(fd, word, strlen(word));
+	write(fd, "\n", 1);
+	close(fd);
+	sync();
+}
+
+/* ---------- wallpaper ---------- */
+
+/*
+ * A wallpaper is a .sxw file in WALL_DIR, made by mkwall.py: "SXW1",
+ * width and height (16 bit little endian), background colour, flags,
+ * then rows of 4 bit pixels, two per byte, left pixel in the high
+ * nibble, as EGA colour numbers. The desktop is painted in the
+ * background colour, and pixels of that colour are not drawn. It is drawn
+ * centred, straight from the file a strip at a time, and only where the
+ * desktop is exposed, so it costs little memory.
+ */
+#define WALL_STRIP	8
+#define WALL_MAXW	320
+#define WALL_WORDS	(WALL_MAXW / 16)
+#define WALL_STARS	1		/* flag: sprinkle stars round it */
+#define NSTARS		90
+
+static const GR_COLOR ega_cols[16] = {
+	GR_RGB(0, 0, 0),       GR_RGB(0, 0, 128),     GR_RGB(0, 128, 0),
+	GR_RGB(0, 128, 128),   GR_RGB(128, 0, 0),     GR_RGB(128, 0, 128),
+	GR_RGB(128, 64, 0),    GR_RGB(192, 192, 192), GR_RGB(128, 128, 128),
+	GR_RGB(0, 0, 255),     GR_RGB(0, 255, 0),     GR_RGB(0, 255, 255),
+	GR_RGB(255, 0, 0),     GR_RGB(255, 0, 255),   GR_RGB(255, 255, 0),
+	GR_RGB(255, 255, 255),
+};
+
+static int wall_fd = -1;
+static int wall_w, wall_h, wall_x, wall_y, wall_bg = 3, wall_flags;
+static GR_COLOR desk_col = C_TEAL;
+
+static void open_wallpaper(void)
+{
+	char path[40];
+	unsigned char hdr[10];
+
+	if (wall_fd >= 0)
+		close(wall_fd);
+	wall_fd = -1;
+	wall_bg = 3;			/* teal */
+	wall_flags = 0;
+	if (strcmp(wall_name, "none")) {
+		snprintf(path, sizeof(path), WALL_DIR "%s.sxw", wall_name);
+		wall_fd = open(path, O_RDONLY);
+	}
+	if (wall_fd >= 0) {
+		if (read(wall_fd, hdr, 10) == 10 && !memcmp(hdr, "SXW1", 4) &&
+		    (hdr[4] | (hdr[5] << 8)) <= WALL_MAXW) {
+			wall_w = hdr[4] | (hdr[5] << 8);
+			wall_h = hdr[6] | (hdr[7] << 8);
+			wall_bg = hdr[8] & 15;
+			wall_flags = hdr[9];
+			wall_x = (scr_w - wall_w) / 2;
+			wall_y = (scr_h - BAR_H - wall_h) / 2;
+		} else {
+			close(wall_fd);
+			wall_fd = -1;
+		}
+	}
+	desk_col = ega_cols[wall_bg];
+	if (desk)
+		GrSetWindowBackgroundColor(desk, desk_col);
+}
+
+/* the same stars every time: a small fixed pseudo-random sequence */
+static void draw_stars(int ex, int ey, int ew, int eh)
+{
+	unsigned int r = 12345;
+	int i, x, y;
+
+	for (i = 0; i < NSTARS; i++) {
+		r = r * 25173U + 13849U;
+		x = (r >> 4) % scr_w;
+		r = r * 25173U + 13849U;
+		y = (r >> 4) % (scr_h - BAR_H);
+		if (!in_rect(x, y, ex, ey, ew, eh) ||
+		    in_rect(x, y, wall_x, wall_y, wall_w, wall_h))
+			continue;
+		GrSetGCForeground(gc, (i & 3) ? C_DKGRAY : C_WHITE);
+		if (i % 7 == 0)
+			GrSetGCForeground(gc, C_FACE);
+		GrPoint(desk, gc, x, y);
+	}
+}
+
+static void draw_wallpaper(int ex, int ey, int ew, int eh)
+{
+	static unsigned char pix[WALL_STRIP * (WALL_MAXW / 2)];
+	static GR_BITMAP bits[16][WALL_STRIP * WALL_WORDS];
+	int x0 = ex > wall_x ? ex : wall_x;
+	int x1 = ex + ew < wall_x + wall_w ? ex + ew : wall_x + wall_w;
+	int y0 = ey > wall_y ? ey : wall_y;
+	int y1 = ey + eh < wall_y + wall_h ? ey + eh : wall_y + wall_h;
+	int rb = (wall_w + 1) / 2;
+	int w, words, y, n, r, x, c;
+	unsigned int seen;
+
+	if (wall_fd < 0)
+		return;
+	if (wall_flags & WALL_STARS)
+		draw_stars(ex, ey, ew, eh);
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	w = x1 - x0;
+	words = (w + 15) >> 4;
+	for (y = y0; y < y1; y += n) {
+		n = y1 - y < WALL_STRIP ? y1 - y : WALL_STRIP;
+		lseek(wall_fd, 10L + (long)(y - wall_y) * rb, SEEK_SET);
+		if (read(wall_fd, pix, n * rb) != n * rb)
+			return;
+		/* one pass: each pixel sets a bit in its colour's bitmap */
+		seen = 0;
+		for (r = 0; r < n; r++) {
+			const unsigned char *p = pix + r * rb;
+			int base = r * words;
+			for (x = x0 - wall_x, c = 0; x < x1 - wall_x; x++, c++) {
+				int v = (x & 1) ? (p[x >> 1] & 15) : (p[x >> 1] >> 4);
+				GR_BITMAP *b = bits[v];
+				if (!(seen & (1U << v))) {
+					seen |= 1U << v;
+					memset(b, 0, sizeof(bits[0]));
+				}
+				b[base + (c >> 4)] |= 0x8000 >> (c & 15);
+			}
+		}
+		seen &= ~(1U << wall_bg);	/* already painted */
+		for (c = 0; c < 16; c++) {
+			if (!(seen & (1U << c)))
+				continue;
+			GrSetGCForeground(gcb, ega_cols[c]);
+			GrBitmap(desk, gcb, x0, y, w, n, bits[c]);
+		}
+	}
+}
+
 /* ---------- taskbar ---------- */
 
 static void update_memory(void)
@@ -461,6 +650,8 @@ static void tray_text(char *buf, int size)
 }
 
 static int tray_x, tray_w;
+static int ntasks;			/* open windows on the taskbar */
+static void draw_tasks(void);
 
 static void draw_tray(void)
 {
@@ -471,11 +662,230 @@ static void draw_tray(void)
 	w = text_width(buf) + 18;
 	if (w < tray_w)			/* got narrower: clear the old part */
 		fill(bar, C_FACE, tray_x, START_Y, tray_w - w, START_H);
+	if (w != tray_w && tray_w && ntasks) {
+		tray_w = w;
+		tray_x = scr_w - tray_w - 2;
+		draw_tasks();
+	}
 	tray_w = w;
 	tray_x = scr_w - tray_w - 2;
 	fill(bar, C_FACE, tray_x + 1, START_Y + 1, tray_w - 2, START_H - 2);
 	box3d(bar, tray_x, START_Y, tray_w, START_H, C_DKGRAY, C_WHITE);
 	text(bar, C_BLACK, tray_x + 9, START_Y + 4, buf);
+}
+
+/* buttons for the open windows, between the Start button and the tray */
+#define MAXTASKS	8
+#define TASK_TITLE	24
+#define TASK_X0		(START_X + START_W + 4)
+
+struct task {
+	GR_WINDOW_ID cont;		/* WM frame, a child of the root */
+	GR_WINDOW_ID client;		/* the program's window */
+	char mapped;			/* 0 = minimized */
+	char title[TASK_TITLE];
+	const char *icon;
+	int fit_w;			/* button width fit_len was made for */
+	int fit_len;			/* characters of title that fit */
+};
+static struct task tasks[MAXTASKS];
+static GR_WINDOW_ID focus_win;
+
+static const struct {
+	const char *title;
+	const char *icon;
+} title_icons[] = {
+	{ "Terminal",    ic_terminal16 },
+	{ "Text Editor", ic_editor16 },
+	{ "Calculator",  ic_calc16 },
+	{ "Clock",       ic_clock16 },
+	{ "Minesweeper", ic_mine16 },
+	{ "Tetris",      ic_tetris16 },
+	{ "World",       ic_world16 },
+	{ "Run",         ic_run16 },
+};
+
+static int is_ours(GR_WINDOW_ID w);
+
+static int task_button_w(void)
+{
+	int avail = tray_x - 4 - TASK_X0;
+	int w;
+
+	if (!ntasks)
+		return 0;
+	w = (avail - 3 * (ntasks - 1)) / ntasks;
+	return w > 150 ? 150 : w;
+}
+
+/* find the windows the WM framed; returns 1 if the list changed */
+static int scan_tasks(void)
+{
+	struct task nt[MAXTASKS];
+	GR_WINDOW_ID cont[MAXTASKS], client[MAXTASKS];
+	char mapped[MAXTASKS];
+	GR_WINDOW_INFO ri, ci, cl;
+	GR_WINDOW_ID w;
+	int n = 0, k, i, changed = 0;
+
+	GrGetWindowInfo(GR_ROOT_WINDOW_ID, &ri);
+	for (w = ri.child; w && n < MAXTASKS; w = ci.sibling) {
+		GrGetWindowInfo(w, &ci);
+		if (is_ours(w) || !ci.child)
+			continue;
+		GrGetWindowInfo(ci.child, &cl);
+		/* a minimized frame is unmapped but its program's window isn't */
+		if (!cl.mapped || !(cl.props & GR_WM_PROPS_CAPTION) ||
+		    ci.child == dlg || ci.child == rdlg)
+			continue;
+		cont[n] = w;
+		client[n] = ci.child;
+		mapped[n] = ci.mapped;
+		n++;
+	}
+
+	/* keep the old order, add new windows at the end */
+	k = 0;
+	for (i = 0; i < ntasks; i++) {
+		int j;
+		for (j = 0; j < n; j++)
+			if (cont[j] == tasks[i].cont)
+				break;
+		if (j == n) {
+			changed = 1;
+			continue;
+		}
+		nt[k] = tasks[i];
+		if (nt[k].mapped != mapped[j])
+			changed = 1;
+		nt[k].mapped = mapped[j];
+		cont[j] = 0;
+		k++;
+	}
+	for (i = 0; i < n; i++) {
+		GR_WM_PROPERTIES props;
+		int t;
+
+		if (!cont[i])
+			continue;
+		changed = 1;
+		memset(&nt[k], 0, sizeof(nt[k]));
+		nt[k].cont = cont[i];
+		nt[k].client = client[i];
+		nt[k].mapped = mapped[i];
+		GrGetWMProperties(client[i], &props);
+		if (props.title) {
+			strncpy(nt[k].title, (char *)props.title, TASK_TITLE - 1);
+			free(props.title);
+		}
+		nt[k].icon = ic_app16;
+		for (t = 0; t < NITEMS(title_icons); t++)
+			if (!strncmp(nt[k].title, title_icons[t].title,
+			    strlen(title_icons[t].title)))
+				nt[k].icon = title_icons[t].icon;
+		k++;
+	}
+	if (changed) {
+		memcpy(tasks, nt, k * sizeof(nt[0]));
+		ntasks = k;
+	}
+	return changed;
+}
+
+static int task_active(const struct task *t)
+{
+	return t->mapped && (focus_win == t->client || focus_win == t->cont);
+}
+
+static void draw_tasks(void)
+{
+	int bw = task_button_w();
+	int i, x = TASK_X0;
+	char buf[TASK_TITLE + 3];
+
+	fill(bar, C_FACE, TASK_X0, START_Y, tray_x - 2 - TASK_X0, START_H);
+	if (bw < 24)
+		return;
+	for (i = 0; i < ntasks; i++, x += bw + 3) {
+		struct task *t = &tasks[i];
+		int act = task_active(t), d = act ? 1 : 0;
+		int room = bw - 26;
+
+		if (act)
+			pressed(bar, x, START_Y, bw, START_H);
+		else
+			raised(bar, x, START_Y, bw, START_H);
+		draw_art(bar, x + 4 + d, START_Y + 3 + d, 16, t->icon);
+		if (t->fit_w != bw) {	/* trim the title to fit, with "..." */
+			int len = strlen(t->title);
+			strcpy(buf, t->title);
+			while (len > 0 && text_width(buf) > room) {
+				len--;
+				strcpy(buf + len, "...");
+			}
+			t->fit_w = bw;
+			t->fit_len = len;
+		}
+		strcpy(buf, t->title);
+		if (t->fit_len < (int)strlen(t->title))
+			strcpy(buf + t->fit_len, "...");
+		if (act)
+			bold(bar, C_BLACK, x + 23 + d, START_Y + 4 + d, buf);
+		else
+			text(bar, C_BLACK, x + 23, START_Y + 4, buf);
+	}
+}
+
+/* keep the taskbar, and the Start menu if open, above other windows */
+static void raise_bar(void)
+{
+	GrRaiseWindow(bar);
+	if (menus[0].wid)
+		GrRaiseWindow(menus[0].wid);
+	if (menus[1].wid)
+		GrRaiseWindow(menus[1].wid);
+}
+
+/* rescan windows and focus; redraw the buttons if anything changed */
+static void update_tasks(int force)
+{
+	GR_WINDOW_ID f = GrGetFocus();
+	int changed = scan_tasks();
+
+	if (changed || f != focus_win || force) {
+		/* a window clicked to the front may cover the taskbar */
+		if (f != focus_win)
+			raise_bar();
+		focus_win = f;
+		draw_tasks();
+	}
+}
+
+static void task_click(int px)
+{
+	int bw = task_button_w();
+	int i;
+	struct task *t;
+
+	if (bw < 24 || px < TASK_X0)
+		return;
+	i = (px - TASK_X0) / (bw + 3);
+	if (i >= ntasks || (px - TASK_X0) % (bw + 3) >= bw)
+		return;
+	t = &tasks[i];
+	if (!t->mapped) {			/* restore */
+		GrMapWindow(t->cont);
+		GrRaiseWindow(t->cont);
+		GrSetFocus(t->client);
+	} else if (task_active(t)) {		/* minimize */
+		GrUnmapWindow(t->cont);
+		GrSetFocus(desk);
+	} else {				/* bring to the front */
+		GrRaiseWindow(t->cont);
+		GrSetFocus(t->client);
+	}
+	raise_bar();
+	update_tasks(1);
 }
 
 static void draw_start_button(void)
@@ -498,6 +908,7 @@ static void draw_bar(void)
 	hline(bar, C_WHITE, 0, scr_w - 1, 1);
 	draw_start_button();
 	draw_tray();
+	draw_tasks();
 }
 
 /* ---------- desktop ---------- */
@@ -516,7 +927,7 @@ static void draw_desk_icon(int i)
 	const char *s = desk_icons[i].label;
 
 	icon_cell(i, &x, &y);
-	fill(desk, C_TEAL, x, y + ICON_TOP + 34, CELL_W, 16);
+	fill(desk, desk_col, x, y + ICON_TOP + 34, CELL_W, 16);
 	draw_art(desk, x + (CELL_W - 32) / 2, y + ICON_TOP, 32, desk_icons[i].icon);
 	tw = text_width(s);
 	tx = x + (CELL_W - tw) / 2;
@@ -531,6 +942,7 @@ static void draw_desk(int ex, int ey, int ew, int eh)
 {
 	int i, x, y;
 
+	draw_wallpaper(ex, ey, ew, eh);
 	for (i = 0; i < NDICONS; i++) {
 		icon_cell(i, &x, &y);
 		if (x < ex + ew && x + CELL_W > ex && y < ey + eh && y + CELL_H > ey)
@@ -565,6 +977,7 @@ static void desk_select(int i)
 /* ---------- actions ---------- */
 
 static void open_dialog(void);
+static void open_runbox(void);
 
 static void do_action(char act, const char *arg)
 {
@@ -584,7 +997,29 @@ static void do_action(char act, const char *arg)
 	case A_SHUTDOWN:
 		open_dialog();
 		break;
+	case A_RUNBOX:
+		open_runbox();
+		break;
+	case A_LOOK:			/* used by terminals opened from now on */
+		strncpy(term_look, arg, sizeof(term_look) - 1);
+		save_word(LOOK_FILE, arg);
+		break;
+	case A_WALL:
+		strncpy(wall_name, arg, sizeof(wall_name) - 1);
+		save_word(WALL_FILE, arg);
+		open_wallpaper();
+		GrClearArea(desk, 0, 0, scr_w, scr_h - BAR_H, GR_TRUE);
+		break;
 	}
+}
+
+static int is_checked(const struct mitem *it)
+{
+	if (it->act == A_LOOK)
+		return !strcmp(it->arg, term_look);
+	if (it->act == A_WALL)
+		return !strcmp(it->arg, wall_name);
+	return 0;
 }
 
 /* ---------- menus ---------- */
@@ -637,6 +1072,13 @@ static void draw_item(struct menu *m, int i)
 	fill(m->wid, sel ? C_NAVY : C_FACE, left, y, w, h);
 	if (it->icon)
 		draw_art(m->wid, left + 4, y + (h - 16) / 2, 16, it->icon);
+	else if (is_checked(it)) {	/* Win95 check mark, 7x7, 2 thick */
+		int cx = left + 8, cy = y + h / 2 - 3, k;
+		for (k = 0; k < 3; k++)
+			vline(m->wid, fg, cx + k, cy + 2 + k, cy + 4 + k);
+		for (k = 0; k < 4; k++)
+			vline(m->wid, fg, cx + 3 + k, cy + 3 - k, cy + 5 - k);
+	}
 	text(m->wid, fg, left + 26, y + (h - 13) / 2, it->label);
 	if (it->act == A_SUB) {		/* little right-pointing triangle */
 		int ax = left + w - 10, ay = y + h / 2, k;
@@ -1003,6 +1445,172 @@ static void dlg_key(GR_KEY key)
 	}
 }
 
+/* ---------- Run box ---------- */
+
+#define RUN_W		340
+#define RUN_H		124
+#define RUN_FX		58		/* edit field */
+#define RUN_FY		52
+#define RUN_FW		(RUN_W - RUN_FX - 14)
+#define RUN_FH		21
+#define RUN_BY		(RUN_H - 34)	/* buttons */
+#define RUN_B1X		(RUN_W - 2 * BTN_W - 20)
+#define RUN_B2X		(RUN_W - BTN_W - 14)
+#define RUN_MAX		64
+
+static char run_line[RUN_MAX + 1];
+static int run_len;
+static int run_pressed = -1;		/* 0 OK, 1 Cancel */
+
+static void draw_run_button(int which)
+{
+	int x = which ? RUN_B2X : RUN_B1X;
+	const char *s = which ? "Cancel" : "OK";
+	int d = (run_pressed == which);
+
+	fill(rdlg, C_FACE, x, RUN_BY, BTN_W, BTN_H);
+	if (which == 0) {
+		GrSetGCForeground(gc, C_BLACK);
+		GrRect(rdlg, gc, x, RUN_BY, BTN_W, BTN_H);
+		if (d)
+			box3d(rdlg, x + 1, RUN_BY + 1, BTN_W - 2, BTN_H - 2, C_DKGRAY, C_DKGRAY);
+		else
+			raised(rdlg, x + 1, RUN_BY + 1, BTN_W - 2, BTN_H - 2);
+	} else if (d)
+		pressed(rdlg, x, RUN_BY, BTN_W, BTN_H);
+	else
+		raised(rdlg, x, RUN_BY, BTN_W, BTN_H);
+	text(rdlg, C_BLACK, x + (BTN_W - text_width(s)) / 2 + d, RUN_BY + 5 + d, s);
+}
+
+static void draw_run_field(void)
+{
+	const char *p = run_line;
+	int tw;
+
+	/* sunken white field, Win95 style: 2 pixel bevel */
+	box3d(rdlg, RUN_FX, RUN_FY, RUN_FW, RUN_FH, C_DKGRAY, C_WHITE);
+	box3d(rdlg, RUN_FX + 1, RUN_FY + 1, RUN_FW - 2, RUN_FH - 2, C_BLACK, C_FACE);
+	fill(rdlg, C_WHITE, RUN_FX + 2, RUN_FY + 2, RUN_FW - 4, RUN_FH - 4);
+	while (*p && text_width(p) > RUN_FW - 12)	/* show the end */
+		p++;
+	text(rdlg, C_BLACK, RUN_FX + 4, RUN_FY + 4, p);
+	tw = text_width(p);
+	vline(rdlg, C_BLACK, RUN_FX + 5 + tw, RUN_FY + 4, RUN_FY + RUN_FH - 5);
+}
+
+static void draw_run(void)
+{
+	draw_art(rdlg, 14, 12, 16, ic_run16);
+	text(rdlg, C_BLACK, 42, 8, "Type the name of a program, and");
+	text(rdlg, C_BLACK, 42, 24, "SX-ELKS will open it for you.");
+	text(rdlg, C_BLACK, 14, RUN_FY + 4, "Open:");
+	draw_run_field();
+	draw_run_button(0);
+	draw_run_button(1);
+}
+
+static void open_runbox(void)
+{
+	if (rdlg) {
+		GrRaiseWindow(rdlg);
+		GrSetFocus(rdlg);
+		return;
+	}
+	run_pressed = -1;
+	rdlg = GrNewWindowEx(GR_WM_PROPS_APPFRAME | GR_WM_PROPS_CAPTION |
+		GR_WM_PROPS_CLOSEBOX | GR_WM_PROPS_NORESIZE, "Run",
+		GR_ROOT_WINDOW_ID, 8, scr_h - BAR_H - RUN_H - 40,
+		RUN_W, RUN_H, C_FACE);
+	GrSelectEvents(rdlg, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN |
+		GR_EVENT_MASK_CLOSE_REQ);
+	GrMapWindow(rdlg);
+	GrSetFocus(rdlg);
+}
+
+static void close_runbox(void)
+{
+	if (rdlg)
+		GrDestroyWindow(rdlg);
+	rdlg = 0;
+	GrSetFocus(desk);
+}
+
+/*
+ * Programs whose name starts with "nx" are graphical: start them as they
+ * are. Anything else is a text command, so open a Terminal and type it
+ * there, where its output can be seen.
+ */
+static void run_ok(void)
+{
+	char cmd[RUN_MAX + 8];
+	const char *p = run_line;
+
+	while (*p == ' ')
+		p++;
+	if (!*p)
+		return;
+	if (!strncmp(p, "nx", 2) || !strncmp(p, BINDIR "nx", sizeof(BINDIR) + 1)) {
+		snprintf(cmd, sizeof(cmd), "exec %s", p);
+		run_sh(cmd);
+	} else
+		run("nxterm", p);
+	close_runbox();			/* the text stays for next time */
+}
+
+static void run_button_down(int x, int y)
+{
+	if (in_rect(x, y, RUN_B1X, RUN_BY, BTN_W, BTN_H))
+		run_pressed = 0;
+	else if (in_rect(x, y, RUN_B2X, RUN_BY, BTN_W, BTN_H))
+		run_pressed = 1;
+	else
+		return;
+	draw_run_button(run_pressed);
+}
+
+static void run_button_up(int x, int y)
+{
+	int p = run_pressed;
+
+	if (p < 0)
+		return;
+	run_pressed = -1;
+	draw_run_button(p);
+	if (!in_rect(x, y, p ? RUN_B2X : RUN_B1X, RUN_BY, BTN_W, BTN_H))
+		return;
+	if (p == 0)
+		run_ok();
+	else
+		close_runbox();
+}
+
+static void run_key(GR_KEY key)
+{
+	switch (key) {
+	case MWKEY_ENTER:
+	case '\n':
+		run_ok();
+		return;
+	case MWKEY_ESCAPE:
+		close_runbox();
+		return;
+	case MWKEY_BACKSPACE:
+	case 127:
+		if (run_len)
+			run_line[--run_len] = '\0';
+		break;
+	default:
+		if (key < ' ' || key > '~' || run_len >= RUN_MAX)
+			return;
+		run_line[run_len++] = key;
+		run_line[run_len] = '\0';
+		break;
+	}
+	draw_run_field();
+}
+
 /* ---------- events ---------- */
 
 static void desk_button(GR_EVENT_BUTTON *e)
@@ -1051,8 +1659,10 @@ static void bar_button(GR_EVENT_BUTTON *e)
 			close_menu(0);
 		else
 			open_menu(0, start_menu, NITEMS(start_menu), 0, 0);
-	} else
+	} else {
 		close_menu(0);
+		task_click(e->x);
+	}
 }
 
 static int is_ours(GR_WINDOW_ID w)
@@ -1073,6 +1683,8 @@ static void handle(GR_EVENT *ev)
 			draw_bar();
 		else if (dlg && ev->exposure.wid == dlg)
 			draw_dlg();
+		else if (rdlg && ev->exposure.wid == rdlg)
+			draw_run();
 		else if ((level = menu_level(ev->exposure.wid)) >= 0)
 			draw_menu(&menus[level]);
 		break;
@@ -1084,6 +1696,8 @@ static void handle(GR_EVENT *ev)
 			bar_button(&ev->button);
 		else if (dlg && ev->button.wid == dlg)
 			dlg_button_down(ev->button.x, ev->button.y);
+		else if (rdlg && ev->button.wid == rdlg)
+			run_button_down(ev->button.x, ev->button.y);
 		else if ((level = menu_level(ev->button.wid)) >= 0) {
 			int i = menu_hit(&menus[level], ev->button.x, ev->button.y);
 			if (i >= 0)
@@ -1094,6 +1708,8 @@ static void handle(GR_EVENT *ev)
 	case GR_EVENT_TYPE_BUTTON_UP:
 		if (dlg && ev->button.wid == dlg)
 			dlg_button_up(ev->button.x, ev->button.y);
+		else if (rdlg && ev->button.wid == rdlg)
+			run_button_up(ev->button.x, ev->button.y);
 		break;
 
 	case GR_EVENT_TYPE_MOUSE_MOTION:
@@ -1106,6 +1722,8 @@ static void handle(GR_EVENT *ev)
 			menu_key(ev->keystroke.ch);
 		else if (dlg && ev->keystroke.wid == dlg)
 			dlg_key(ev->keystroke.ch);
+		else if (rdlg && ev->keystroke.wid == rdlg)
+			run_key(ev->keystroke.ch);
 		else if (ev->keystroke.wid == desk)
 			desk_key(ev->keystroke.ch);
 		break;
@@ -1118,18 +1736,16 @@ static void handle(GR_EVENT *ev)
 
 	case GR_EVENT_TYPE_CHLD_UPDATE:
 		/* a new window appeared: keep the taskbar (and menus) on top */
-		if (ev->update.utype == GR_UPDATE_MAP && !is_ours(ev->update.subwid)) {
-			GrRaiseWindow(bar);
-			if (menus[0].wid)
-				GrRaiseWindow(menus[0].wid);
-			if (menus[1].wid)
-				GrRaiseWindow(menus[1].wid);
-		}
+		if (ev->update.utype == GR_UPDATE_MAP && !is_ours(ev->update.subwid))
+			raise_bar();
+		update_tasks(0);
 		break;
 
 	case GR_EVENT_TYPE_CLOSE_REQ:
 		if (dlg && ev->general.wid == dlg)
 			close_dialog();
+		else if (rdlg && ev->general.wid == rdlg)
+			close_runbox();
 		break;
 	}
 }
@@ -1156,6 +1772,9 @@ int main(int argc, char **argv)
 	GrGetScreenInfo(&si);
 	scr_w = si.cols;
 	scr_h = si.rows;
+	load_word(LOOK_FILE, term_look, sizeof(term_look));
+	load_word(WALL_FILE, wall_name, sizeof(wall_name));
+	open_wallpaper();
 
 	gc = GrNewGC();
 	GrSetGCUseBackground(gc, GR_FALSE);
@@ -1163,7 +1782,7 @@ int main(int argc, char **argv)
 	GrSetGCUseBackground(gcb, GR_FALSE);
 
 	desk = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "desktop", GR_ROOT_WINDOW_ID,
-		0, 0, scr_w, scr_h - BAR_H, C_TEAL);
+		0, 0, scr_w, scr_h - BAR_H, desk_col);
 	GrSelectEvents(desk, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 		GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
 	bar = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "taskbar", GR_ROOT_WINDOW_ID,
@@ -1179,9 +1798,11 @@ int main(int argc, char **argv)
 	for (;;) {
 		time_t now;
 
-		GrGetNextEventTimeout(&ev, 1000L);
+		GrGetNextEventTimeout(&ev, 500L);
 		if (ev.type != GR_EVENT_TYPE_TIMEOUT && ev.type != GR_EVENT_TYPE_NONE)
 			handle(&ev);
+		else
+			update_tasks(0);	/* focus or minimize changed? */
 
 		now = time(NULL);
 		if (now >= next_mem) {

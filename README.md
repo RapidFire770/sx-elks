@@ -74,15 +74,32 @@ The image lands in `out/`.
 
 `sxdesk` (in `src/sxdesk/`) is a Windows 95 style shell for Nano-X:
 
-- Teal desktop with icons; double-click to open (Terminal, Text Editor,
+- Desktop with icons; double-click to open (Terminal, Text Editor,
   Calculator, Image Viewer, Minesweeper). Arrow keys and Enter work after
   clicking the desktop; Space opens the Start menu.
-- Taskbar with a Start button, free memory and a 12-hour clock.
+- Wallpaper: the Earth on a starry black desktop (default), or plain teal.
+  Choose in Start > Settings; the choice is kept in `/etc/sxdesk.wall`.
+  Wallpapers are `.sxw` files in `/lib/sxdesk/`, made by
+  `src/sxdesk/mkwall.py` (16 colours, drawn straight from the file so they
+  use almost no memory).
+- Taskbar with a Start button, a button for each open window, free memory
+  and a 12-hour clock. Click a window's button to bring it to the front;
+  click it again to minimize it; click it once more to restore it.
 - Start menu: Programs (every Nano-X program on the card), Settings (which
-  mouse to use, via `setmouse`), Help, and Shut Down... with Shut down,
-  Restart, or Close the desktop. Arrow keys, Enter and Esc work in it.
-- Every window gets Win95 colours and title bars (bold title, [X] button)
-  from `patches/microwindows/0002-win95-window-look.patch`.
+  mouse to use, Terminal colours, wallpaper), Help, Run..., and Shut
+  Down... with Shut down, Restart, or Close the desktop. Arrow keys, Enter
+  and Esc work in it.
+- Run...: type a program name. Names starting with `nx` (graphical
+  programs) start directly; anything else (`ls -l`, `vi notes.txt`) opens a
+  Terminal and runs it there.
+- Terminal colours: Black on white (default), White on black, or Green on
+  black, from Start > Settings, kept in `/etc/nxterm.look` and used by
+  Terminals opened afterwards. `NXTERM_LOOK=green nxterm` overrides it.
+- Every window gets Win95 colours and title bars (bold title, minimize and
+  [X] buttons) from `patches/microwindows/0002-win95-window-look.patch` and
+  `0004-win95-minimize.patch`. The maximize button is shown greyed out,
+  because the ELKS programs can't be resized. `0003-sx-app-looks.patch` gives
+  the Terminal and Text Editor white typing areas and plain window titles.
 
 The icons are pixel art drawn by `src/sxdesk/gen_icons.py`, which writes
 `icons.h` (one letter per pixel, so small fixes can be made by hand). The old

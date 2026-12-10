@@ -238,6 +238,33 @@ def settings16():
     return folder16(gear)
 
 
+def app16():
+    """a plain program window, for windows without their own icon"""
+    i = Icon(16)
+    i.fill('w', 1, 2, 14, 13)
+    i.fill('b', 1, 2, 14, 4)
+    i.box('k', 0, 1, 15, 14)
+    i.px('w', 12, 3)
+    i.px('w', 13, 3)
+    return i
+
+
+def run16():
+    """a window with an arrow going into it, like Win95's Run"""
+    i = Icon(16)
+    i.fill('w', 5, 1, 14, 10)
+    i.fill('b', 5, 1, 14, 3)
+    i.box('k', 4, 0, 15, 11)
+    # arrow from bottom left into the window
+    i.line('k', 1, 14, 7, 8)
+    i.line('k', 2, 14, 8, 8)
+    i.line('k', 5, 8, 8, 8)
+    i.line('k', 8, 8, 8, 11)
+    i.px('k', 6, 9)
+    i.px('k', 7, 10)
+    return i
+
+
 def help16():
     i = Icon(16)
     i.fill('w', 3, 2, 14, 13)              # pages
@@ -400,6 +427,7 @@ ICONS = [
     ('editor16', editor16), ('calc16', calc16), ('clock16', clock16),
     ('image16', image16), ('world16', world16), ('mine16', mine16),
     ('tetris16', tetris16), ('mouse16', mouse16),
+    ('app16', app16), ('run16', run16),
 ]
 
 

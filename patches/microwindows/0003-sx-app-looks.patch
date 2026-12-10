@@ -1,0 +1,116 @@
+SX-ELKS look for the stock Nano-X programs
+
+- nxterm: white typing area by default, and a choice of look from
+  $NXTERM_LOOK or /etc/nxterm.look: white (black on white), black (white on
+  black) or green (green on black). sxdesk's Settings menu writes the file.
+- nxedit: white typing area instead of grey.
+- Friendlier window titles (also shown on the sxdesk taskbar): Terminal,
+  Text Editor, Calculator, Minesweeper.
+
+diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
+index 84538cc..87c59a4 100644
+--- a/src/demos/nanox/nxcalc.c
++++ b/src/demos/nanox/nxcalc.c
+@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
+         return 1;
+     }
+ 
+-    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "nxcalc", GR_ROOT_WINDOW_ID,
++    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Calculator", GR_ROOT_WINDOW_ID,
+                         10, 10, WIN_W, WIN_H, GrGetSysColor(GR_COLOR_WINDOW));
+ 
+     GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+index 1c9acee..6cd45b8 100644
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -71,12 +71,12 @@
+ #define CACHE_LINES     8
+ #define TAB_WIDTH       5
+ 
+-#define TITLE           "nxedit"
++#define TITLE           "Text Editor"
+ #define COLS            80
+ #define LINES           25
+ 
+ #define FGCOLOR         BLACK
+-#define BGCOLOR         LTGRAY
++#define BGCOLOR         WHITE
+ 
+ #define LEFT_MARGIN     6
+ #define TOP_MARGIN      14
+diff --git a/src/demos/nanox/nxmine.c b/src/demos/nanox/nxmine.c
+index 8bd712b..151ff3d 100644
+--- a/src/demos/nanox/nxmine.c
++++ b/src/demos/nanox/nxmine.c
+@@ -423,7 +423,7 @@ main(int argc,char **argv)
+ 	 */
+ 	COLS = si.cols - 50;
+ 	ROWS = si.rows - 120;
+-	mainwid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Landmine", GR_ROOT_WINDOW_ID,
++	mainwid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Minesweeper", GR_ROOT_WINDOW_ID,
+ 		0, 0, COLS, ROWS, BLACK);
+  
+ 	/*
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index 102b693..3004c41 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -78,11 +78,44 @@
+ #define KBDBUF 10240
+ #endif
+ 
+-#define TITLE "nxterm"
+-#define stdforeground BLACK
+-#define stdbackground LTGRAY
+-//#define stdbackground GR_COLOR_GAINSBORO
+-//#define stdbackground BLUE
++#define TITLE "Terminal"
++/*
++ * SX-ELKS: the terminal look comes from $NXTERM_LOOK or /etc/nxterm.look:
++ *   white  black text on white (default)
++ *   black  white text on black
++ *   green  green text on black
++ */
++static GR_COLOR stdforeground = BLACK;
++static GR_COLOR stdbackground = WHITE;
++
++static void
++load_look(void)
++{
++    char    buf[16];
++    char   *s = getenv("NXTERM_LOOK");
++    int     fd, n;
++
++    if (!s) {
++        fd = open("/etc/nxterm.look", O_RDONLY);
++        if (fd >= 0) {
++            n = read(fd, buf, sizeof(buf) - 1);
++            close(fd);
++            if (n > 0) {
++                buf[n] = '\0';
++                s = buf;
++            }
++        }
++    }
++    if (!s)
++        return;
++    if (!strncmp(s, "black", 5)) {
++        stdforeground = WHITE;
++        stdbackground = BLACK;
++    } else if (!strncmp(s, "green", 5)) {
++        stdforeground = LTGREEN;
++        stdbackground = BLACK;
++    }
++}
+ #define LINEBUF stdcol
+ 
+ /*
+@@ -1687,6 +1720,7 @@ main(int argc, char **argv)
+     }
+ #endif
+ 
++    load_look();
+     if (GrOpen() < 0) {
+         GrError("cannot open graphics\n");
+         exit(1);
