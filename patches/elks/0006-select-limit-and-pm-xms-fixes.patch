@@ -1,0 +1,59 @@
+SX-ELKS kernel fixes found while testing the protected-mode (PM) image in QEMU:
+- limits.h: MAX_POLLFD 10 -> 20. The Nano-X server's select() covers the
+  keyboard, touchpad, PS/2 mouse, its listen socket and one socket per
+  desktop program; at the 6th program select_wait() panics. The panic text
+  is hidden by the graphics screen, so it looks like a frozen desktop.
+  Affects the normal image too.
+- main.c (PM only): the start of free XMS was computed in 16 bits and
+  wrapped once more than 1 MB of XMS was in use (xmsbuf=1024), so programs
+  were loaded on top of the XMS disk cache and nothing could run.
+- malloc.c (PM only): allow a selector of exactly 64K; fsck needs one for
+  the zone table of a 64 MB disk.
+
+diff --git a/elks/arch/i86/mm/malloc.c b/elks/arch/i86/mm/malloc.c
+index bd082620..baa3b457 100644
+--- a/elks/arch/i86/mm/malloc.c
++++ b/elks/arch/i86/mm/malloc.c
+@@ -41,7 +41,8 @@ static int seg_pm_attach(segment_s *seg, word_t type)
+      * User mode fmemalloc allocations are also limited to 64K max segments
+      * unless 32-bit instructions are used within the application.
+      */
+-    if (!(type & SEG_FLAG_XMS) && (limit >> 16) != 0) {
++    /* exactly 64K is a valid selector (fsck asks for 64K on a 64 MB disk) */
++    if (!(type & SEG_FLAG_XMS) && limit > 0x10000UL) {
+         printk("seg_alloc: %08lx limit > 64K\n", limit);
+         return 0;
+     }
+diff --git a/elks/include/linuxmt/limits.h b/elks/include/linuxmt/limits.h
+index 5f637983..663c9726 100644
+--- a/elks/include/linuxmt/limits.h
++++ b/elks/include/linuxmt/limits.h
+@@ -22,7 +22,10 @@
+ 
+ #define KSTACK_GUARD    100     /* bytes before CHECK_KSTACK overflow warning */
+ 
+-#define MAX_POLLFD      10      /* Maximum number of polled filedescs per process */
++/* SX-ELKS: was 10. The Nano-X server selects on keyboard, touchpad, PS/2
++ * mouse, its listen socket and one socket per program, so the 6th desktop
++ * program made select_wait() panic (seen as a frozen desktop). Match NR_OPEN. */
++#define MAX_POLLFD      20      /* Maximum number of polled filedescs per process */
+ 
+ #define MAX_SEGS        5       /* Maximum number of application code/data segments */
+ 
+diff --git a/elks/init/main.c b/elks/init/main.c
+index fdf0457a..cb290ff5 100644
+--- a/elks/init/main.c
++++ b/elks/init/main.c
+@@ -288,7 +288,11 @@ static void INITPROC kernel_init(void)
+     init_seg = desc_base(init_seg) >> 4;    /* convert selector to physical segment */
+ 
+     /* calculate remaining xms start and end in paragraphs */
+-    selext_t xms_start = (XMS_START_ADDR >> 4) + (xms_alloc_ptr << 6);
++    /* xms_alloc_ptr is an absolute address in K (it starts at XMS_START_ADDR),
++     * and must be widened before the shift: in 16 bits it wraps once more
++     * than 1 MB of XMS has been handed out (e.g. xmsbuf=1024), which put
++     * user programs on top of the XMS buffer cache. (SX-ELKS) */
++    selext_t xms_start = (selext_t)xms_alloc_ptr << 6;
+     selext_t xms_end   = (XMS_START_ADDR >> 4) + ((addr_t)SETUP_XMS_KBYTES << 6);
+     seg_add(xms_start, xms_end);            /* add remaining XMS memory paragraphs */
+     printk("xms: %luK, start %06lx end %06lx\n",

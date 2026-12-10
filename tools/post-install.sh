@@ -21,11 +21,12 @@ for name in reboot poweroff; do
     ln "$root/bin/shutdown" "$root/bin/$name"
 done
 
-# protected-mode test image: more programs at once. 24 is the most the
-# kernel heap holds with the 1 MB XMS disk cache (32 panics at boot).
+# protected-mode test image: more programs at once. Process slots and
+# Nano-X's per-program socket buffers share one ~49K kernel heap; 32 slots
+# panic at boot, 24 leave only 4K for sockets once six programs are open.
 if [ "${SX_VARIANT:-rm}" = pm ]; then
-    sed -i 's/^#task=16 .*/task=24 # PM image: up to 24 programs/' "$root/bootopts"
-    grep -q '^task=24' "$root/bootopts"
+    sed -i 's/^#task=16 .*/task=20 # PM image: up to 20 processes/' "$root/bootopts"
+    grep -q '^task=20' "$root/bootopts"
 fi
 
 # mount point for the FAT32 data partition (see /etc/mount.cfg)
