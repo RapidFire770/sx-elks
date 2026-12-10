@@ -32,7 +32,7 @@ It boots straight to the desktop. Ctrl+A, or Start > Shut Down... >
 The nightly release also carries `sx-elks-pm-hd64.img`: the same system on
 the experimental ELKS protected-mode kernel (`CONFIG_286_PMODE`). Programs
 are loaded into extended memory, so the desktop can use all 16 MB instead of
-the first 640 KB, and up to 24 programs can run at once (16 on the normal
+the first 640 KB, and up to 20 processes can run at once (16 on the normal
 image). Each program is still limited to 64 KB of data.
 
 Things that differ from the normal image:
