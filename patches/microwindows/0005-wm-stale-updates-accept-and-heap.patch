@@ -1,0 +1,100 @@
+SX-ELKS fixes from the first real-laptop test of the PM image:
+- wmevents.c: ignore a client window MAP/UNMAP update when the window is
+  no longer in that state. All programs get root window child updates and
+  the built-in WM runs as each program reads its events, so a late UNMAP
+  (from the WM's own border-to-frame swap for new windows with a border,
+  e.g. nxmsg) hid the new frame again: Help opened minimized, repeatedly.
+- srvnet.c: when accept() fails (ELKS out of UNIX sockets), print once and
+  wait 200 ms instead of spinning at 100% CPU with a message per try.
+- Makefile.elks: NANOX_HEAP (default 0x2000 as before) sets the server
+  heap; the PM build uses more.
+
+diff --git a/src/Makefile.elks b/src/Makefile.elks
+index e302226..abfc667 100644
+--- a/src/Makefile.elks
++++ b/src/Makefile.elks
+@@ -106,8 +106,13 @@ all: $(ALL)
+ lib/libnano-X.a: $(CLIENT)
+ 	$(AR) rc lib/libnano-X.a $(CLIENT)
+ 
++# server heap: windows, GCs, clip regions, events and per-program state.
++# 8K runs out with many programs open; SX-ELKS raises it for the PM image
++# (make NANOX_HEAP=0x6000), where the extra memory is cheap.
++NANOX_HEAP ?= 0x2000
++
+ bin/nano-x: $(SERVER)
+-	$(LD) $(LDFLAGS) -maout-heap=0x2000 -o $@ $^ $(LDLIBS)
++	$(LD) $(LDFLAGS) -maout-heap=$(NANOX_HEAP) -o $@ $^ $(LDLIBS)
+ 	#cp $@ $(TOPDIR)/elkscmd/rootfs_template/bin
+ 
+ nxdemos: lib/libnano-X.a
+diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
+index 1f106c0..5cc84fd 100644
+--- a/src/nanox/srvnet.c
++++ b/src/nanox/srvnet.c
+@@ -14,6 +14,7 @@
+  */
+ #include <stdlib.h>
+ #include "uni_std.h"
++#include "sys_time.h"
+ #include <errno.h>
+ #include <string.h>
+ #include <sys/socket.h>
+@@ -1920,10 +1921,27 @@ GsAcceptClient(void)
+ #endif
+ 	socklen_t size = sizeof(sckt);
+ 
++	static int accept_fails;
++
+ 	if((i = accept(un_sock, (struct sockaddr *) &sckt, &size)) == -1) {
+-		EPRINTF("nano-X: Error accept failed (%d)\n", errno);
++		/*
++		 * SX-ELKS: on ELKS accept fails while the kernel is out of UNIX
++		 * sockets. The new program's connect stays pending, so select()
++		 * says the listen socket is ready again at once: the server spun
++		 * at 100% CPU and printed this message thousands of times a
++		 * second, slowing the whole system. Say it once and wait a
++		 * moment before trying again.
++		 */
++		struct timeval tv;
++
++		if (accept_fails++ == 0)
++			EPRINTF("nano-X: Error accept failed (%d), too many programs?\n", errno);
++		tv.tv_sec = 0;
++		tv.tv_usec = 200000L;
++		select(0, NULL, NULL, NULL, &tv);
+ 		return;
+ 	}
++	accept_fails = 0;
+ 	GsAcceptClientFd(i);
+ }
+ 
+diff --git a/src/nanox/wmevents.c b/src/nanox/wmevents.c
+index 65b2a07..5cbbfc6 100644
+--- a/src/nanox/wmevents.c
++++ b/src/nanox/wmevents.c
+@@ -293,6 +293,24 @@ int wm_chld_update(GR_EVENT_UPDATE *event)
+ 		if((pwin = wm_find_window(window->pid)) && pwin->type == WINDOW_TYPE_CONTAINER)
+ 			eventhandled = 1;	/* handled by window manager*/
+ 
++#if WIN95_MINMAX
++		/*
++		 * Every client gets root window child updates, and the WM runs
++		 * when each client reads its events, so an update can be seen
++		 * late, after the window changed again. When the WM swaps a new
++		 * window's border for a frame it unmaps and maps the window;
++		 * other programs then read that UNMAP after the frame exists and
++		 * hid it: Help (nxmsg) opened minimized, again and again.
++		 * Only act when the window really is in the state the update says.
++		 */
++		if (event->utype == GR_UPDATE_MAP || event->utype == GR_UPDATE_UNMAP) {
++			GR_WINDOW_INFO ci;
++
++			GrGetWindowInfo(window->wid, &ci);
++			if (ci.mapped != (event->utype == GR_UPDATE_MAP))
++				return eventhandled;
++		}
++#endif
+ 		if(event->utype == GR_UPDATE_MAP)
+ 			wm_client_window_remap(window);
+ 		else if(event->utype == GR_UPDATE_DESTROY)

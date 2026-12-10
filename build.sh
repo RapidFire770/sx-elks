@@ -103,7 +103,13 @@ make all
 # Nano-X server, client library and demo apps (nxdsktop, nxterm, ...).
 # buildext.sh's microwindows step does a 'git pull'; build directly instead
 # so the pinned commit is what gets built.
-make -C extapps/microwindows/src -f Makefile.elks
+# The server's heap is 8K upstream. With many programs open it runs out and
+# events get dropped (blank menus, windows that don't draw). The PM image
+# has memory to spare, so give it 24K; the data segment stays under 64K.
+nanox_heap=0x2000
+[ "$variant" = pm ] && nanox_heap=0x6000
+rm -f extapps/microwindows/src/bin/nano-x   # relink if the variant changed
+make -C extapps/microwindows/src -f Makefile.elks NANOX_HEAP=$nanox_heap
 make
 
 # our own programs
