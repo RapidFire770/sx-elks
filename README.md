@@ -152,6 +152,15 @@ desktop, `nxdsktop`, is still on the card.
 - `shutdown`, `reboot` and `poweroff` close the desktop first, so the screen returns to text mode.
 - The root filesystem is checked and repaired at boot (`fsck -a`), and the disk cache is flushed every 30 s.
 - Ctrl+A closes the desktop and returns to the shell, whatever the mouse is doing.
+- If the desktop stops answering altogether (the mouse doesn't move and Ctrl+A does
+  nothing), Ctrl+Alt+Backspace is the emergency key. The kernel lists every
+  process in its log and stops the desktop's programs, and the `#` prompt comes
+  back. `dmesg` then shows the list, which says what was stuck. Press it twice to
+  force them. If nothing happens, the kernel itself has stopped. A kernel panic
+  also sounds a steady tone from the speaker, because the panic text can't be
+  seen while the desktop is on screen.
+- Ctrl+Alt+Del restarts the computer with either Delete key, on the protected mode
+  kernel too.
 - The touchpad (COM2) and an external PS/2 mouse work at the same time.
   `setmouse touchpad` or `setmouse ps2` limits the desktop to one of them;
   `setmouse both` goes back to the default. If no mouse can be opened the
