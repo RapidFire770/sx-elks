@@ -1,0 +1,583 @@
+SX-ELKS: World Map and Image Viewer no longer stall the desktop
+- nxworld.c: the lines worked out for the current view are kept in a file
+  in /tmp, so an exposure (a window moved off it, the map window moved)
+  only reads and draws them again instead of reading the map database and
+  doing the long arithmetic for 26,000 points. Lines that stay on the
+  pixel already drawn are skipped (about half). Events are checked while
+  drawing: Close, q and Esc quit at once, and a new exposure starts the
+  drawing over.
+- nxjpeg.c: each decoded band is drawn as one 1-bit bitmap per colour (at
+  most 16 requests per band) instead of a colour + line request per run
+  of pixels (tens of thousands per photo, which kept the Nano-X server
+  busy for every other program). The decoded picture is kept in /tmp (two
+  pixels per byte), so exposures redraw only the exposed rows instead of
+  decoding the JPEG again. Close works while decoding. Falls back to the
+  EGA colours when the screen has no palette.
+diff --git a/src/demos/nanox/nxjpeg.c b/src/demos/nanox/nxjpeg.c
+index 59b7029..e8df14c 100755
+--- a/src/demos/nanox/nxjpeg.c
++++ b/src/demos/nanox/nxjpeg.c
+@@ -72,6 +72,7 @@
+ #include "picojpeg.h"
+ #include <arch/io.h>   // for outb()
+ #include <unistd.h>
++#include <fcntl.h>
+ #include <sys/time.h>
+ 
+ #define MAX_WIDTH   620
+@@ -255,6 +256,146 @@ static int stream_jpeg_and_draw_mcu_gray(const char *file,
+                                                 GR_WINDOW_ID wid,
+                                                 GR_GC_ID gc);
+ 
++/* ----------------------------------------------------------- */
++/* SX-ELKS: faster drawing, a decoded copy, events while decoding */
++/* ----------------------------------------------------------- */
++/*
++ * The picture used to be drawn as one GrSetGCForeground + GrLine request
++ * per run of same-coloured pixels: tens of thousands of requests for a
++ * photo, which kept the Nano-X server busy for everyone, and every
++ * exposure decoded the whole JPEG again. Now:
++ * - each band is drawn as one 1-bit bitmap per colour used (at most 16
++ *   requests per band),
++ * - the decoded colour indexes are kept in a file in /tmp (two pixels per
++ *   byte), so an exposure only redraws the exposed rows from it,
++ * - events are looked at between bands: Close quits at once, exposures are
++ *   remembered and repainted from the copy when decoding is done.
++ */
++static unsigned char band_prev_sm[MAX_ROWBUF];
++static unsigned char band_raw0[MAX_ROWBUF];
++static unsigned char band_raw1[MAX_ROWBUF];
++static char cache_path[32];
++static int cache_fd = -1;
++static unsigned cache_w;        /* row width in pixels */
++static int cache_ok;            /* the copy holds the whole picture */
++static int dirty_y0 = -1, dirty_y1;     /* rows exposed while decoding */
++static GR_BITMAP bmbuf[((MAX_WIDTH + 15) / 16) * MAX_MCU_H];
++static unsigned char rowpack[(MAX_WIDTH + 1) / 2];
++
++static void quit_viewer(void);
++
++static void draw_rows_bitmap(GR_WINDOW_ID wid, GR_GC_ID gc, unsigned y,
++                             unsigned rows, unsigned w,
++                             const unsigned char *buf, unsigned pitch)
++{
++    unsigned used = 0, words = (w + 15) / 16;
++    unsigned r, x, c;
++
++    for (r = 0; r < rows; r++)
++        for (x = 0; x < w; x++)
++            used |= 1U << (buf[r * pitch + x] & 15);
++    for (c = 0; c < 16; c++) {
++        if (!(used & (1U << c)))
++            continue;
++        memset(bmbuf, 0, words * rows * sizeof(GR_BITMAP));
++        for (r = 0; r < rows; r++) {
++            const unsigned char *row = buf + r * pitch;
++            GR_BITMAP *bm = bmbuf + r * words;
++
++            for (x = 0; x < w; x++)
++                if ((row[x] & 15) == c)
++                    bm[x >> 4] |= 0x8000U >> (x & 15);
++        }
++        GrSetGCForeground(gc, color_from_index[c]);
++        GrBitmap(wid, gc, 0, y, w, rows, bmbuf);
++    }
++}
++
++/* keep decoded rows in the copy */
++static void cache_put(unsigned y, unsigned rows, unsigned w,
++                      const unsigned char *buf, unsigned pitch)
++{
++    unsigned r, x, len = (w + 1) / 2;
++
++    if (cache_fd < 0)
++        return;
++    if (lseek(cache_fd, (long)y * len, SEEK_SET) < 0) {
++        close(cache_fd);
++        cache_fd = -1;
++        return;
++    }
++    for (r = 0; r < rows; r++) {
++        const unsigned char *row = buf + r * pitch;
++
++        for (x = 0; x < len; x++)
++            rowpack[x] = (row[2 * x] << 4) |
++                (2 * x + 1 < w ? (row[2 * x + 1] & 15) : 0);
++        if (write(cache_fd, rowpack, len) != (int)len) {
++            close(cache_fd);
++            cache_fd = -1;
++            return;
++        }
++    }
++}
++
++/* draw rows y0..y1-1 again from the copy */
++static void cache_draw(GR_WINDOW_ID wid, GR_GC_ID gc, int y0, int y1)
++{
++    unsigned char *band = band_raw0;    /* free once decoding is done */
++    unsigned len = (cache_w + 1) / 2;
++    int y, r, x;
++
++    if (y0 < 0)
++        y0 = 0;
++    if (lseek(cache_fd, (long)y0 * len, SEEK_SET) < 0)
++        return;
++    for (y = y0; y < y1; ) {
++        int rows = y1 - y > MAX_MCU_H ? MAX_MCU_H : y1 - y;
++
++        for (r = 0; r < rows; r++) {
++            if (read(cache_fd, rowpack, len) != (int)len)
++                return;
++            for (x = 0; x < (int)cache_w; x++)
++                band[r * cache_w + x] = (x & 1) ? (rowpack[x >> 1] & 15)
++                                                : (rowpack[x >> 1] >> 4);
++        }
++        draw_rows_bitmap(wid, gc, y, rows, cache_w, band, cache_w);
++        y += rows;
++    }
++}
++
++/* look at events between bands */
++static void poll_view(void)
++{
++    GR_EVENT ev;
++
++    for (;;) {
++        GrGetNextEventTimeout(&ev, 1L);
++        if (ev.type == GR_EVENT_TYPE_CLOSE_REQ)
++            quit_viewer();
++        if (ev.type != GR_EVENT_TYPE_EXPOSURE)
++            break;
++        if (dirty_y0 < 0 || ev.exposure.y < dirty_y0)
++            dirty_y0 = ev.exposure.y;
++        if (ev.exposure.y + ev.exposure.height > dirty_y1)
++            dirty_y1 = ev.exposure.y + ev.exposure.height;
++    }
++}
++
++/* a band is decoded: draw it, keep it, and look at events */
++static void put_rows(GR_WINDOW_ID wid, GR_GC_ID gc, unsigned y, unsigned rows,
++                     unsigned imgh, unsigned w, const unsigned char *buf,
++                     unsigned pitch)
++{
++    if (y >= imgh)
++        return;
++    if (y + rows > imgh)
++        rows = imgh - y;
++    draw_rows_bitmap(wid, gc, y, rows, w, buf, pitch);
++    cache_put(y, rows, w, buf, pitch);
++    poll_view();
++}
++
+ /* ----------------------------------------------------------- */
+ /* Band decoding + neighborhood smoothing                      */
+ /* ----------------------------------------------------------- */
+@@ -451,9 +592,6 @@ static int stream_jpeg_and_draw_band(const char *file,
+         return -1;
+     }
+ 
+-    static unsigned char band_prev_sm[MAX_ROWBUF];
+-    static unsigned char band_raw0[MAX_ROWBUF];
+-    static unsigned char band_raw1[MAX_ROWBUF];
+ 
+     unsigned row_pitch = imgw;
+ 
+@@ -474,16 +612,7 @@ static int stream_jpeg_and_draw_band(const char *file,
+         smooth_band(imgw, mcu_h, row_pitch,
+                     NULL, band_raw0, NULL, band_prev_sm);
+ 
+-        for (unsigned ly = 0; ly < mcu_h; ly++) {
+-	
+-            unsigned gy = ly;
+-            if (gy >= imgh) break;
+-            EmuGrArea(wid, gc,
+-                      0, gy,
+-                      imgw, 1,
+-                      &band_prev_sm[ly * row_pitch],
+-                      row_pitch);
+-        }
++        put_rows(wid, gc, 0, mcu_h, imgh, imgw, band_prev_sm, row_pitch);
+ 
+         fclose(fp);
+         LOG("stream_jpeg_and_draw_band: done (1 band)");
+@@ -504,15 +633,7 @@ static int stream_jpeg_and_draw_band(const char *file,
+ 	/* Process band 0: current = band_raw0, next = band_raw1 */
+     smooth_band(imgw, mcu_h, row_pitch,
+                 NULL, band_raw0, band_raw1, band_prev_sm);
+-    for (unsigned ly = 0; ly < mcu_h; ly++) {
+-        unsigned gy = ly;
+-        if (gy >= imgh) break;
+-        EmuGrArea(wid, gc,
+-                  0, gy,
+-                  imgw, 1,
+-                  &band_prev_sm[ly * row_pitch],
+-                  row_pitch);
+-    }
++    put_rows(wid, gc, 0, mcu_h, imgh, imgw, band_prev_sm, row_pitch);
+ 
+     int cur_idx = 1;  /* band_raw1 currently holds band 1 */
+     int next_idx = 0; /* band_raw0 will be reused for band 2 */
+@@ -544,15 +665,7 @@ static int stream_jpeg_and_draw_band(const char *file,
+         smooth_band(imgw, mcu_h, row_pitch,
+                     band_prev_sm, cur_raw, next_raw, band_prev_sm);
+ 
+-        for (unsigned ly = 0; ly < mcu_h; ly++) {
+-            unsigned gy = band_py + ly;
+-            if (gy >= imgh) break;
+-            EmuGrArea(wid, gc,
+-                      0, gy,
+-                      imgw, 1,
+-                      &band_prev_sm[ly * row_pitch],
+-                      row_pitch);
+-        }
++        put_rows(wid, gc, band_py, mcu_h, imgh, imgw, band_prev_sm, row_pitch);
+ 
+ 		/* rotate raw buffers for next iteration */
+         int tmp = cur_idx;
+@@ -855,6 +968,19 @@ static void reset_palette(void)
+     }
+ }
+ 
++static void quit_viewer(void)
++{
++    if (use_gray && use_gray8)
++        reset_palette();
++    if (cache_fd >= 0)
++        close(cache_fd);
++    if (cache_path[0])
++        unlink(cache_path);
++    GrClose();
++    if (logfp) fclose(logfp);
++    exit(0);
++}
++
+ /* ---------------------------- MAIN ----------------------------
+ * Arguments:
+ *  -sN  smoothing level (0..3)
+@@ -920,6 +1046,9 @@ int main(int argc, char **argv)
+             pal.palette[i].g,
+             pal.palette[i].b);
+     }
++    if (pal.count < 16)         /* no palette (true colour screen) */
++        for (int i = 0; i < 16; i++)
++            color_from_index[i] = GR_RGB(ega16[i].r, ega16[i].g, ega16[i].b);
+ 
+     /* Read JPEG size */
+     FILE *fp = fopen(file, "rb");
+@@ -966,6 +1095,12 @@ int main(int argc, char **argv)
+     GrMapWindow(wid);
+ 
+     GR_GC_ID gc = GrNewGC();
++    GrSetGCUseBackground(gc, GR_FALSE);
++
++    /* the decoded copy, in /tmp */
++    cache_w = w;
++    sprintf(cache_path, "/tmp/nxjpeg.%d", (int)getpid());
++    cache_fd = open(cache_path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+ 
+     /* Apply 8-gray VGA DAC palette */
+     if (use_gray && use_gray8) {
+@@ -980,16 +1115,26 @@ int main(int argc, char **argv)
+ 
+         if (ev.type == GR_EVENT_TYPE_CLOSE_REQ) {
+             LOG("close request received");
+-			if (use_gray && use_gray8)
+-				reset_palette();
+-            GrClose();
+-            if (logfp) fclose(logfp);
+-            return 0;
++            quit_viewer();
+         }
+ 
+         if (ev.type == GR_EVENT_TYPE_EXPOSURE) {
+-            LOG("exposure -> redraw");
+-            stream_jpeg_and_draw(file, wid, gc);
++            if (cache_ok) {
++                /* SX-ELKS: redraw only the exposed rows, from the copy */
++                cache_draw(wid, gc, ev.exposure.y,
++                           ev.exposure.y + ev.exposure.height);
++                continue;
++            }
++            LOG("exposure -> decode");
++            dirty_y0 = -1;
++            dirty_y1 = 0;
++            if (stream_jpeg_and_draw(file, wid, gc) == 0 && cache_fd >= 0 &&
++                !use_mcu_renderer) {
++                cache_ok = 1;
++                /* rows that were covered and uncovered while decoding */
++                if (dirty_y0 >= 0)
++                    cache_draw(wid, gc, dirty_y0, dirty_y1 > (int)h ? (int)h : dirty_y1);
++            }
+         }
+     }
+ }
+diff --git a/src/demos/nanox/nxworld.c b/src/demos/nanox/nxworld.c
+index 10ae41e..ad52740 100644
+--- a/src/demos/nanox/nxworld.c
++++ b/src/demos/nanox/nxworld.c
+@@ -149,7 +149,119 @@ static void showselection(GR_BOOL show);
+ static void showcoords(GR_BOOL show);
+ static void mintostr(char *buf, long minutes);
+ static void setzoom(FLOAT newzoom);
+-static void load(char *fn);
++static int load(char *fn);
++static int replay(void);
++
++/*
++ * SX-ELKS: the map used to be read from disk and worked out again point by
++ * point (slow long arithmetic on a 386SX) on every exposure, and the
++ * window could not be closed meanwhile. Now:
++ * - the lines worked out for the current view are written to a file in
++ *   /tmp (the RAM disk), so later exposures (a window moved away, the map
++ *   window moved) only read and draw them again; a new zoom or view
++ *   works them out again,
++ * - lines that would land on the pixel already drawn are skipped,
++ * - events are checked while drawing: Close, q and Esc quit at once, and
++ *   a new exposure starts the drawing again.
++ */
++typedef struct {
++	short	x, y;
++	unsigned char kind;		/* SEG_LINE, SEG_MOVE, or SEG_COLOR+n */
++	unsigned char pad;
++} SEGENT;
++#define SEG_LINE	0
++#define SEG_MOVE	1
++#define SEG_COLOR	2
++#define SEGBUF		512
++static SEGENT	segbuf[SEGBUF];
++static int	seg_nbuf;		/* entries in segbuf */
++static long	seg_n;			/* entries in the file */
++static int	seg_state;		/* 0 none, 1 complete, -1 can't keep */
++static int	seg_fd = -1;
++static char	seg_path[24];
++static GR_BOOL	redraw_pending;		/* an exposure came while drawing */
++
++static void
++seg_quit(void)
++{
++	if (seg_fd >= 0) {
++		close(seg_fd);
++		unlink(seg_path);
++	}
++	GrClose();
++	exit(0);
++}
++
++static void
++seg_flush(void)
++{
++	int	len = seg_nbuf * sizeof(SEGENT);
++
++	if (seg_nbuf && seg_state >= 0 && write(seg_fd, segbuf, len) != len)
++		seg_state = -1;
++	seg_n += seg_nbuf;
++	seg_nbuf = 0;
++}
++
++static void
++seg_add(int kind, int x, int y)
++{
++	if (seg_state < 0)
++		return;
++	segbuf[seg_nbuf].kind = kind;
++	segbuf[seg_nbuf].x = x;
++	segbuf[seg_nbuf].y = y;
++	if (++seg_nbuf == SEGBUF)
++		seg_flush();
++}
++
++static void
++seg_start(void)
++{
++	seg_nbuf = 0;
++	seg_n = 0;
++	seg_state = 0;
++	if (seg_fd < 0) {
++		sprintf(seg_path, "/tmp/nxworld.%d", (int)getpid());
++		seg_fd = open(seg_path, O_RDWR | O_CREAT | O_TRUNC, 0600);
++	}
++	if (seg_fd < 0 || lseek(seg_fd, 0L, SEEK_SET) != 0)
++		seg_state = -1;
++}
++
++/* look at waiting events while drawing; returns 1 to stop drawing */
++static int
++poll_events(void)
++{
++	GR_EVENT	event;
++
++	for (;;) {
++		GrGetNextEventTimeout(&event, 1L);
++		switch (event.type) {
++		case GR_EVENT_TYPE_TIMEOUT:
++		case GR_EVENT_TYPE_NONE:
++			return redraw_pending;
++		case GR_EVENT_TYPE_CLOSE_REQ:
++			seg_quit();
++		case GR_EVENT_TYPE_EXPOSURE:
++			if (event.exposure.wid == mapwid)
++				redraw_pending = GR_TRUE;
++			break;
++		case GR_EVENT_TYPE_BUTTON_DOWN:
++			dobuttondown(&event.button);
++			break;
++		case GR_EVENT_TYPE_BUTTON_UP:
++			dobuttonup(&event.button);
++			break;
++		case GR_EVENT_TYPE_MOUSE_POSITION:
++			doposition(&event.mouse);
++			break;
++		case GR_EVENT_TYPE_KEY_DOWN:
++			dokeydown(&event.keystroke);
++			break;
++		}
++	}
++}
+ 
+ int
+ main(int argc, char **argv)
+@@ -231,8 +343,7 @@ checkevent(void)
+ 			dokeydown(&event.keystroke);
+ 			break;
+ 		case GR_EVENT_TYPE_CLOSE_REQ:
+-			GrClose();
+-			exit(0);
++			seg_quit();
+ 	}
+ }
+ 
+@@ -247,7 +358,14 @@ doexposure(GR_EVENT_EXPOSURE *ep)
+ 	/*GrClearWindow(mapwid, GR_FALSE);*/
+ 	selectvisible = GR_FALSE;
+ 	coordvisible = GR_FALSE;
+-	load(MAPFILE);
++	do {
++		redraw_pending = GR_FALSE;
++		if (seg_state > 0) {
++			if (replay())
++				continue;
++		} else
++			load(MAPFILE);
++	} while (redraw_pending);
+ 	showselection(GR_TRUE);
+ 	showcoords(GR_TRUE);
+ }
+@@ -379,8 +497,8 @@ dokeydown(GR_EVENT_KEYSTROKE *kp)
+ 	switch (kp->ch) {
+ 		case 'q':		/* quit */
+ 		case 'Q':
+-			GrClose();
+-			exit(0);
++		case '\033':
++			seg_quit();
+ 
+ 		case 'r':		/* redraw total map */
+ 		case 't':
+@@ -504,13 +622,43 @@ setzoom(FLOAT newzoom)
+ 	viewlat = FFDIV(HSPAN * 4 / 3, zoom);
+ 	longradius = FIDIV(viewlong, 2);
+ 	latradius = FIDIV(viewlat, 2);
++	seg_state = 0;			/* a new view: work the lines out again */
+ }
+ 
++/* draw the kept lines; returns 1 if stopped by an exposure */
++static int
++replay(void)
++{
++	int	i, n, xold = 0, yold = 0;
++
++	if (lseek(seg_fd, 0L, SEEK_SET) != 0)
++		return 0;
++	while ((n = read(seg_fd, segbuf, sizeof(segbuf))) > 0) {
++		if (poll_events())
++			return 1;
++		n /= sizeof(SEGENT);
++		for (i = 0; i < n; i++) {
++			switch (segbuf[i].kind) {
++			case SEG_LINE:
++				GrLine(mapwid, mapgc, xold, yold, segbuf[i].x, segbuf[i].y);
++				/* fall through */
++			case SEG_MOVE:
++				xold = segbuf[i].x;
++				yold = segbuf[i].y;
++				break;
++			default:
++				GrSetGCForeground(mapgc, code_colors[segbuf[i].kind - SEG_COLOR]);
++				break;
++			}
++		}
++	}
++	return 0;
++}
+ 
+ /*
+  * Read the database file and draw the world.
+  */
+-static void
++static int
+ load(char *fn)
+ {
+ 	register DBPOINT	*pp;
+@@ -528,6 +676,10 @@ load(char *fn)
+ 	int		fh;
+ 	static DBPOINT		p[PCount];	/* static to avoid large stack usage*/
+ 
++	GR_COORD	xdrawn = -32767, ydrawn = -32767;
++	GR_BOOL		stopped = GR_FALSE;
++
++	seg_start();
+ 	LonPrv = ITOF(0);
+ 	LatPrv = ITOF(0);
+ 	oldcolor = -1;
+@@ -542,6 +694,10 @@ load(char *fn)
+ 	}
+ 
+ 	while ((n = read(fh, p, PCount * POINTSize)) > 0) {
++		if (poll_events()) {
++			stopped = GR_TRUE;
++			break;
++		}
+ 		for (pp = p,pend = p + n/POINTSize; pp < pend; pp++)
+ 		{
+ 			DBPOINT_CONVERT(pp);
+@@ -560,6 +716,7 @@ load(char *fn)
+ 				if (newcolor != oldcolor) {
+ 					oldcolor = newcolor;
+ 					GrSetGCForeground(mapgc, oldcolor);
++					seg_add(SEG_COLOR + pp->Code / 1000, 0, 0);
+ 				}
+ 				newseg = GR_TRUE;
+ 			}
+@@ -605,7 +762,16 @@ load(char *fn)
+ 			}
+ 			oldlong = pp->Lon;
+ 
+-			GrLine(mapwid, mapgc, xold, yold, xnew, ynew);
++			/* skip lines that stay on the pixel last drawn */
++			if (xnew != xdrawn || ynew != ydrawn ||
++			    xold != xdrawn || yold != ydrawn) {
++				if (xold != xdrawn || yold != ydrawn)
++					seg_add(SEG_MOVE, xold, yold);
++				seg_add(SEG_LINE, xnew, ynew);
++				GrLine(mapwid, mapgc, xold, yold, xnew, ynew);
++				xdrawn = xnew;
++				ydrawn = ynew;
++			}
+ 			xold = xnew;
+ 			yold = ynew;
+ go_on:
+@@ -614,6 +780,14 @@ go_on:
+ 		}
+ 	}
+ 	close(fh);
++	seg_flush();
++	if (stopped) {
++		seg_state = 0;
++		return 1;
++	}
++	if (seg_state == 0)
++		seg_state = 1;
++	return 0;
+ }
+ 
+ /* END CODE */
