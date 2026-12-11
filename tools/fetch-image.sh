@@ -9,7 +9,7 @@
 #
 # vm-folder defaults to ~/Documents/Programming/Book386/vm/book386-generic.
 # The previous disk is kept as hda.img.prev, so one bad build costs nothing.
-# Writing a CF card for the laptop stays a manual step (see the Book386 README).
+# For the laptop, tools/flash-card.sh writes the image to a CF card.
 set -eu
 
 case ${SX_VARIANT:-rm} in

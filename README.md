@@ -29,6 +29,13 @@ Every push to `main` builds two 64 MB images and attaches them to the
   programs). Use it in the 86Box test VM, whose XTIDE disk card the
   protected-mode kernel likely can't reach, or as a fallback.
 
+To write it to a CF card for the laptop (Linux; asks before writing and
+checks the card afterwards):
+
+```sh
+tools/flash-card.sh                # newest nightly; or: tools/flash-card.sh my.img
+```
+
 To try it in the Book386 86Box test VM:
 
 ```sh
@@ -66,6 +73,7 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
 | `tests/qemu-harness.py` | boots an image headless in QEMU, types keys, takes screenshots |
 | `tools/fetch-image.sh` | download the nightly image into the 86Box VM |
 | `tools/elks-remote.py` | run commands on / copy files to a networked SX-ELKS machine (telnet + FTP) |
+| `tools/flash-card.sh` | write the newest image (or a local one) to a CF card: lists only removable disks, asks you to confirm, verifies, adds the data partition, ejects |
 | `tools/expand-card.sh` | add a FAT32 data partition (mounted on `/data`) to the rest of a written CF card |
 | `patches/elks-viewer/` | bmpview fix, for when the OpenWatcom image viewers are added to the build |
 
