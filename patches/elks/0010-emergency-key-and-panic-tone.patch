@@ -1,0 +1,155 @@
+SX-ELKS: an emergency key, a tone on kernel panic, and Ctrl+Alt+Del in PM
+
+For "the desktop froze solid" reports (World map + Settings on the
+Book386: mouse stopped, Ctrl+A and Ctrl+Alt+Del did nothing):
+
+- kbd-scancode.c: Ctrl+Alt+Backspace lists every process in the kernel
+  log (pid, parent, state, process group, wait pointer; read it later
+  with dmesg) and sends SIGTERM to the console's process group, which is
+  the desktop (sxdesk, Nano-X and every window). SIGTERM also wakes a
+  program stuck waiting on another, and Nano-X goes back to text mode as
+  it ends. A second press sends SIGKILL. It runs in the keyboard
+  interrupt, so it works whenever the kernel does.
+- kbd-scancode.c: Ctrl+Alt+Del also with the extended Delete key (only
+  the keypad's Delete was checked before).
+- printk.c: panic() turns the PC speaker on (about 1 kHz) first. With the
+  desktop up, panic text can't be seen, so the tone tells a kernel stop
+  apart from stuck programs.
+- reset-ibm.c: on the protected mode kernel, reset through the keyboard
+  controller (0xFE to port 0x64); the real mode jump only faults there.
+
+diff --git a/elks/arch/i86/drivers/char/kbd-scancode.c b/elks/arch/i86/drivers/char/kbd-scancode.c
+index 58a20227..d12dd8fc 100644
+--- a/elks/arch/i86/drivers/char/kbd-scancode.c
++++ b/elks/arch/i86/drivers/char/kbd-scancode.c
+@@ -185,6 +185,35 @@ static void start_menu_key(void)
+     Console_conin('W');
+ }
+ 
++/*
++ * SX-ELKS: the emergency key, Ctrl+Alt+Backspace. For when the desktop
++ * stops answering: the mouse doesn't move and Ctrl+A does nothing, because
++ * Nano-X reads those itself. This runs in the kernel, so it works as long
++ * as the kernel does.
++ *  1. Each process is listed in the kernel log (see it later with dmesg):
++ *     pid, parent, state, process group and what it is waiting on.
++ *  2. The programs of the console (the desktop: sxdesk, Nano-X and every
++ *     window) get SIGTERM, which also wakes any of them stuck waiting on
++ *     another. Nano-X puts the screen back in text mode as it ends, and
++ *     the # prompt comes back. A second press sends SIGKILL.
++ * If nothing at all happens, the kernel itself has stopped.
++ */
++static void emergency_key(void)
++{
++    static int presses;
++    struct task_struct *p;
++    pid_t pg = ttys[0].pgrp;
++
++    printk("\nEmergency key: pid ppid st pgrp wait\n");
++    for_each_task(p) {
++        if (p->state != TASK_UNUSED)
++            printk("%d %d %d %d %x\n", p->pid, p->ppid, p->state, p->pgrp,
++                (unsigned int)p->waitpt);
++    }
++    if (pg > 1)
++        kill_pg(pg, ++presses > 1 ? SIGKILL : SIGTERM, 1);
++}
++
+ static void keyboard_irq(int irq, struct pt_regs *regs)
+ {
+     static int E0Prefix = 0;
+@@ -309,6 +338,10 @@ static void keyboard_irq(int irq, struct pt_regs *regs)
+ 
+     /* --------------Handle extended scancodes-------------- */
+     case 0x80:
++	/* SX-ELKS: the Delete key between the keyboard and the arrows is
++	 * an extended one; Ctrl+Alt+Del only worked with the keypad's */
++	if (E0key && code == SCAN_DEL && ((ModeState & (CTRL|ALT)) == (CTRL|ALT)))
++	    ctrl_alt_del();
+ 	if (E0key) {		/* Is extended scancode? */
+ 	    mode &= 0x3F;
+ 	    if (mode) {
+@@ -328,6 +361,12 @@ static void keyboard_irq(int irq, struct pt_regs *regs)
+ 	if (code == SCAN_DEL && ((ModeState & (CTRL|ALT)) == (CTRL|ALT)))
+ 	    ctrl_alt_del();
+ 
++	/* SX-ELKS: Ctrl+Alt+Backspace, the emergency key (above) */
++	if (code == 0x0E && ((ModeState & (CTRL|ALT)) == (CTRL|ALT))) {
++	    emergency_key();
++	    return;
++	}
++
+ 	/* SX-ELKS: Ctrl+Esc opens the Start menu, for keyboards without a Windows key */
+ 	if (code == 0x01 && (ModeState & (CTRL|ALT)) == CTRL) {
+ 	    start_menu_key();
+diff --git a/elks/arch/i86/kernel/reset-ibm.c b/elks/arch/i86/kernel/reset-ibm.c
+index 1a8b2748..03d9a798 100644
+--- a/elks/arch/i86/kernel/reset-ibm.c
++++ b/elks/arch/i86/kernel/reset-ibm.c
+@@ -1,4 +1,6 @@
++#include <linuxmt/config.h>
+ #include <arch/system.h>
++#include <arch/io.h>
+ 
+ /*
+  * This function gets called by the keyboard interrupt handler.
+@@ -11,6 +13,21 @@ void ctrl_alt_del(void)
+ 
+ void hard_reset_now(void)
+ {
++#ifdef CONFIG_286_PMODE
++    /*
++     * SX-ELKS: in protected mode the real mode jump below only faults.
++     * Pulse the CPU's reset line through the keyboard controller instead,
++     * as AT BIOSes do (wait while its input buffer is full, then 0xFE).
++     */
++    int i;
++    unsigned int n;
++
++    for (i = 0; i < 10; i++) {
++        for (n = 0; n < 0xFFFF && (inb(0x64) & 2); n++)
++            continue;
++        outb(0xFE, 0x64);
++    }
++#endif
+     asm("mov $0x40,%ax\n\t"
+         "mov %ax,%ds\n\t"
+         "movw $0x1234,0x72\n\t"
+diff --git a/elks/kernel/printk.c b/elks/kernel/printk.c
+index 58149f87..037ca469 100644
+--- a/elks/kernel/printk.c
++++ b/elks/kernel/printk.c
+@@ -42,6 +42,7 @@
+ #include <linuxmt/debug.h>
+ #include <linuxmt/signal.h>
+ #include <linuxmt/prectimer.h>
++#include <arch/io.h>
+ #include <arch/segment.h>
+ #include <arch/irq.h>
+ #include <arch/divmod.h>
+@@ -309,10 +310,25 @@ void halt(void)
+         idle_halt();
+ }
+ 
++/*
++ * SX-ELKS: a steady tone from the PC speaker (timer 2) when the kernel
++ * stops. With the desktop on screen the panic text can't be seen (the
++ * screen is in graphics mode), so the tone tells a kernel stop apart from
++ * programs that are stuck.
++ */
++static void panic_tone(void)
++{
++    outb(0xB6, 0x43);               /* timer 2, square wave */
++    outb(1193 & 0xFF, 0x42);        /* 1193182 / 1193 = about 1 kHz */
++    outb(1193 >> 8, 0x42);
++    outb(inb(0x61) | 3, 0x61);      /* speaker on */
++}
++
+ void panic(const char *error, ...)
+ {
+     va_list p;
+ 
++    panic_tone();
+     kputs("\npanic: ");
+     va_start(p, error);
+     vprintk(error, p);
