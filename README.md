@@ -100,24 +100,42 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
 - Desktop with icons; double-click to open (Terminal, Text Editor,
   Calculator, Image Viewer, Minesweeper). Arrow keys and Enter work after
   clicking the desktop; Space opens the Start menu.
-- Wallpaper: the Earth on a starry black desktop (default), or plain teal.
-  Choose in Start > Settings; the choice is kept in `/etc/sxdesk.wall`.
-  Wallpapers are `.sxw` files in `/lib/sxdesk/`, made by
-  `src/sxdesk/mkwall.py` (16 colours, drawn straight from the file so they
-  use almost no memory).
+- Wallpaper: the Earth on a starry black desktop (default), Mountains (a
+  full-screen night scene), Logo, or none. Wallpapers are `.sxw` files in
+  `/lib/sxdesk/`, made by `src/sxdesk/mkwall.py` and `mkart.py` (16
+  colours, drawn straight from the file so they use almost no memory).
 - Taskbar with a Start button, a button for each open window, free memory
-  and a 12-hour clock. Click a window's button to bring it to the front;
+  and a 12-hour clock. Click the clock for a calendar; right-click it for
+  Adjust Date/Time. Click a window's button to bring it to the front;
   click it again to minimize it; click it once more to restore it.
-- Start menu: Programs (every Nano-X program on the card), Settings (which
-  mouse to use, Terminal colours, wallpaper), Help, Run..., and Shut
+- Start menu: Programs (every Nano-X program on the card), Settings
+  (opens the Settings program at a page), Help, Run..., and Shut
   Down... with Shut down, Restart, or Close the desktop. Arrow keys, Enter
   and Esc work in it.
 - Run...: type a program name. Names starting with `nx` (graphical
   programs) start directly; anything else (`ls -l`, `vi notes.txt`) opens a
   Terminal and runs it there.
-- Terminal colours: Black on white (default), White on black, or Green on
-  black, from Start > Settings, kept in `/etc/nxterm.look` and used by
-  Terminals opened afterwards. `NXTERM_LOOK=green nxterm` overrides it.
+- Settings (`sxset`, Start > Settings, or `sxset desktop|colors|terminal|mouse`):
+  - Desktop: wallpaper and desktop colour, with a small picture of the
+    screen (`/etc/sxdesk.wall`, `/etc/sxdesk.color`).
+  - Colors: colour scheme for title bars and highlights, with a preview
+    (`/etc/sxdesk.theme`). The new `GrSetSysColor` request
+    (`patches/microwindows/0011-set-sys-color.patch`) changes the colours
+    in the server, and open windows are repainted.
+  - Terminal: Black on white (default), White on black, or Green on black
+    (`/etc/nxterm.look`), used by Terminals opened afterwards.
+    `NXTERM_LOOK=green nxterm` overrides it.
+  - Mouse: touchpad, PS/2 mouse or both, from the next restart (runs
+    `setmouse`, which edits `/bootopts`).
+
+  - Date & Time: date, time, time zone (the `TZ=` line in `/bootopts`;
+    ELKS reads whole hours only, so summer time is a check box), and
+    whether to set the clock from the internet when the desktop starts
+    (`/etc/sxdesk.nettime`), or now. The hardware clock is kept in UTC.
+
+  OK saves and closes, Apply saves, Cancel closes. sxset tells the desktop
+  to read the files again with SIGUSR1 (sxdesk puts its process id in
+  `SXDESK_PID`).
 - Every window gets Win95 colours and title bars (bold title, minimize and
   [X] buttons) from `patches/microwindows/0002-win95-window-look.patch` and
   `0004-win95-minimize.patch`. The maximize button is shown greyed out,
@@ -184,3 +202,12 @@ Set `ELKS_PASS` if root has a password.
 
 ELKS and Microwindows are under their own licenses (GPL and MPL/GPL).
 Our own files are under the GPL v2, the same as ELKS.
+
+## nettime
+
+`nettime [-n] [-q] [host]` (in `src/nettime/`) sets the clock from the
+internet. ELKS's network stack gives programs TCP only, so it can't use NTP
+(UDP); it asks a web server (`google.com`, or the name in
+`/etc/nettime.host`) for its header and reads the `Date:` line, which is UTC
+to the second, then writes the hardware clock with `clock -w -u`. The
+desktop runs it at start when the network is up (Settings > Date & Time).
