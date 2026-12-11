@@ -14,8 +14,20 @@ Status: phase 1 (desktop shell). Nightly images build in GitHub Actions and boot
 
 ## Getting an image
 
-Every push to `main` builds `sx-elks-hd64.img` (64 MB) and attaches it to the
-[nightly release](https://github.com/RapidFire770/sx-elks/releases/tag/nightly).
+Every push to `main` builds two 64 MB images and attaches them to the
+[nightly release](https://github.com/RapidFire770/sx-elks/releases/tag/nightly):
+
+- `sx-elks-hd64.img`, the main image for the Book386. It runs the ELKS
+  protected-mode kernel (`CONFIG_286_PMODE`): programs are loaded into
+  extended memory, so the desktop can use all 16 MB instead of the first
+  640 KB, and up to 20 processes and about 10 desktop programs run at once.
+  Each program is still limited to 64 KB of data. There is no BIOS disk
+  driver: the root is `/dev/cfa1` on the direct ATA/CF driver. Protected
+  mode is experimental upstream and has no memory protection yet.
+- `sx-elks-rm-hd64.img`, the same system on the 8086 real-mode kernel and
+  BIOS disk driver. Programs share the first 640 KB (about 6 desktop
+  programs). Use it in the 86Box test VM, whose XTIDE disk card the
+  protected-mode kernel likely can't reach, or as a fallback.
 
 To try it in the Book386 86Box test VM:
 
@@ -24,27 +36,11 @@ tools/fetch-image.sh                       # keeps the old disk as hda.img.prev
 cd ~/Documents/Programming/Book386 && ./run.sh book386-generic
 ```
 
+`tools/fetch-image.sh` fetches the real-mode image; `SX_VARIANT=pm
+tools/fetch-image.sh` fetches the main one.
+
 It boots straight to the desktop. Ctrl+A, or Start > Shut Down... >
 "Close the desktop", leaves it for a `#` prompt; `sxdesk` starts it again.
-
-### Protected-mode test image
-
-The nightly release also carries `sx-elks-pm-hd64.img`: the same system on
-the experimental ELKS protected-mode kernel (`CONFIG_286_PMODE`). Programs
-are loaded into extended memory, so the desktop can use all 16 MB instead of
-the first 640 KB, and up to 20 processes can run at once (16 on the normal
-image). Each program is still limited to 64 KB of data.
-
-Things that differ from the normal image:
-
-- No BIOS disk driver: the root is `/dev/cfa1` on the direct ATA/CF driver.
-- Experimental upstream, tested mostly in QEMU. No memory protection yet.
-
-```sh
-SX_VARIANT=pm tools/fetch-image.sh
-```
-
-`SX_VARIANT=pm ./build.sh` builds it locally.
 
 ## Building
 
@@ -56,7 +52,7 @@ sudo apt-get install texinfo libncurses5-dev libelf-dev ncompress nasm
 ./build.sh image      # later: rebuild the image only
 ```
 
-The image lands in `out/`.
+The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image.
 
 ## Layout
 
