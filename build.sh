@@ -6,21 +6,24 @@
 #   ./build.sh image      rebuild only the image (after editing overlay/ or src/)
 #
 # Output: out/sx-elks-hd64.img  (64 MB, one MINIX partition, CHS 130/16/63)
+# It uses the ELKS protected-mode kernel (CONFIG_286_PMODE), which loads
+# programs into extended memory, so all 16 MB can be used for running
+# programs. It has no BIOS disk driver; the root is reached through the
+# direct ATA/CF driver (/dev/cfa1).
 #
-# SX_VARIANT=pm ./build.sh builds the protected-mode test image instead,
-# out/sx-elks-pm-hd64.img: same programs, but the experimental ELKS PM kernel
-# (CONFIG_286_PMODE) loads programs into extended memory, so all 16 MB can
-# be used for running programs. It has no BIOS disk driver; the root is
-# reached through the direct ATA/CF driver (/dev/cfa1).
+# SX_VARIANT=rm ./build.sh builds the real-mode image instead,
+# out/sx-elks-rm-hd64.img: same programs on the 8086 real-mode kernel and
+# BIOS disk driver (first 640 KB for programs). Use it where the PM kernel
+# can't reach the disk, e.g. the 86Box VM's XTIDE card.
 #
 # The ELKS cross toolchain (ia16-elf-gcc) takes a while to build the first
 # time; it is kept in work/elks/cross and reused (CI caches it).
 set -euo pipefail
 
-variant=${SX_VARIANT:-rm}
+variant=${SX_VARIANT:-pm}
 case $variant in
-    rm) image_name=sx-elks-hd64.img ;;
-    pm) image_name=sx-elks-pm-hd64.img ;;
+    pm) image_name=sx-elks-hd64.img ;;
+    rm) image_name=sx-elks-rm-hd64.img ;;
     *)  echo "SX_VARIANT must be rm or pm" >&2; exit 1 ;;
 esac
 export SX_VARIANT=$variant

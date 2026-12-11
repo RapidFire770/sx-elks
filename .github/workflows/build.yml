@@ -14,10 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: rm     # the everyday image, real-mode kernel
+          - variant: pm     # the main image, protected-mode kernel
             image: sx-elks-hd64.img
-          - variant: pm     # protected-mode kernel test image
-            image: sx-elks-pm-hd64.img
+          - variant: rm     # real-mode kernel: 86Box VM and fallback
+            image: sx-elks-rm-hd64.img
     steps:
       - uses: actions/checkout@v4
 
