@@ -1,0 +1,72 @@
+SX-ELKS: Terminal text on the right line again; click activates window
+- nxterm.c (fixes patch 0006): the screen-copy wrapper took the GrText
+  flags as an int. GR_TFTOP is 0x01000000L, so on ELKS (16-bit int) the
+  flag was lost and every line was drawn at the baseline, one row too
+  high: the top line hid under the title bar, the cursor sat a line
+  below the prompt, and a repaint put text back one line lower.
+- nxterm.c: cursor up past the top went to row -1 (scrolltop - 1); and an
+  80-column line that wrapped on the last row left the cursor below the
+  window, so the next line was drawn out of sight. Both clamp now.
+- nxterm.c, nxedit.c: a click inside the window gives it the keyboard
+  focus, so the title bar turns blue and the Terminal shows its cursor
+  (before, only a click on the title bar or border did).
+
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+index 07d3395..bb8cfd1 100644
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -2364,6 +2364,7 @@ int main(int argc, char **argv)
+             break;
+ 
+         case GR_EVENT_TYPE_BUTTON_DOWN:
++            GrSetFocus(frame);          /* a click makes the editor active */
+             if (dlg && ev.button.wid == dlg) {
+                 dlg_button(ev.button.x, ev.button.y, ev.button.time);
+             } else if (dlg_kind != D_NONE) {
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index 27476d8..f876101 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -254,7 +254,8 @@ sh_setmode(GR_GC_ID gc, int mode)
+ }
+ 
+ static void
+-sh_text(GR_WINDOW_ID w, GR_GC_ID gc, int x, int y, void *str, int n, int flags)
++sh_text(GR_WINDOW_ID w, GR_GC_ID gc, int x, int y, void *str, int n,
++    GR_TEXTFLAGS flags)  /* GR_TFTOP is a long: an int loses it on ELKS */
+ {
+     unsigned char *s = str;
+     int     r = y / fonh, c = x / fonw, i;
+@@ -940,7 +941,7 @@ esc100(unsigned char c)
+             escvalue1 = 1;
+         hide_cursor();
+         if ((cury -= escvalue1) < 0)
+-            cury = scrolltop - 1;
++            cury = 0;           /* SX-ELKS: was scrolltop - 1, i.e. row -1 */
+         break;
+ 
+     case 'B':                  /* cursor down */
+@@ -1291,8 +1292,10 @@ esc0(unsigned char c)
+                 curx = col - 1;
+             else {
+                 curx = 0;
+-                if (++cury >= scrollbottom)
++                if (++cury >= scrollbottom) {
+                     vscrollup(1);
++                    cury = scrollbottom - 1;    /* SX-ELKS: stay on screen */
++                }
+             }
+         }
+         break;
+@@ -1405,6 +1408,11 @@ term(void)
+             havefocus = GR_TRUE;
+             break;
+ 
++        case GR_EVENT_TYPE_BUTTON_DOWN:
++            /* SX-ELKS: a click in the window makes it the active one */
++            GrSetFocus(w1);
++            break;
++
+         case GR_EVENT_TYPE_FOCUS_OUT:
+             havefocus = GR_FALSE;
+             hide_cursor();
