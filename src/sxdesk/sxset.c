@@ -1269,11 +1269,19 @@ static void button_down(int x, int y)
 {
 	int b, w;
 
-	for (b = 0; b < NPAGES; b++)
-		if (in_rect(x, y, tab_x(b, &w), TAB_Y, w, TAB_H)) {
+	for (b = 0; b < NPAGES; b++) {
+		/*
+		 * tab_x() first, on its own: the order a call's arguments
+		 * are worked out in is not fixed, and the ELKS compiler read
+		 * w before tab_x() had set it, so the tab clicks went wrong.
+		 */
+		int tx = tab_x(b, &w);
+
+		if (in_rect(x, y, tx, TAB_Y, w, TAB_H)) {
 			set_page(b);
 			return;
 		}
+	}
 	for (b = 0; b < 3; b++)
 		if (in_rect(x, y, btn_x(b), BTN_Y, BTN_W, BTN_H)) {
 			if (b == B_APPLY && !changed())
