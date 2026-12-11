@@ -1,0 +1,1307 @@
+SX-ELKS: Terminal keeps its text, Text Editor gets a File menu
+- nxterm.c: keep a copy of the screen as characters and colours (about
+  4 KB). Every text, fill, copy and clear on the terminal window also
+  updates the copy, and an exposure paints the text back from it, so
+  output no longer disappears where a menu or another window covered the
+  terminal.
+- nxedit.c: menu bar with File > New, Open..., Save, Save As..., Exit
+  (Ctrl+N, Ctrl+O, Ctrl+S; F10 opens the menu). Open and Save As show a
+  dialog listing the folder's files, with a name field. Unsaved changes
+  are asked about before New, Open and closing. The "nxedit ELKS swap
+  (no file)" line is now a status bar with the file name and
+  "(modified)", the title shows the file name, and a click in the text
+  moves the cursor. Ctrl+letters also work when they arrive as control
+  codes.
+
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+index 6cd45b8..3a3fe30 100644
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -60,6 +60,7 @@
+ #include <sys/stat.h>
+ #include <fcntl.h>
+ #include <unistd.h>
++#include <dirent.h>
+ 
+ #include <nano-X.h>
+ 
+@@ -124,6 +125,8 @@
+ #define K_ENTER     13
+ #define K_TAB       14
+ #define K_SAVE      15
++#define K_NEW       16
++#define K_OPEN      17
+ 
+ /* ---------- repaint actions ---------- */
+ 
+@@ -512,6 +515,12 @@ static void load_file(const char *name)
+     strncpy(current_file, name, sizeof(current_file) - 1);
+     current_file[sizeof(current_file) - 1] = '\0';
+ 
++    /* SX-ELKS: forget the previous document (File > Open) */
++    edit_dirty = 0;
++    cache_invalidate_all();
++    cx = 0;
++    cy = 0;
++
+     f = fopen(name, "r");
+     if (f == NULL) {
+         doc_new_empty();
+@@ -1036,22 +1045,36 @@ static void draw_cursor(void)
+     draw_cursor_at(cy, cx, FGCOLOR);
+ }
+ 
++static unsigned char doc_dirty;
++
++/* SX-ELKS: a grey status bar with the file name and "Modified" */
+ static void draw_status(void)
+ {
+     char status[96];
+     int y;
+ 
+-    y = WIN_H - 4;
++    y = WIN_H - LINE_HEIGHT - 3;
++    set_fg(GR_RGB(192, 192, 192));
++    GrFillRect(win, gc, 0, y, WIN_W, WIN_H - y);
++    set_fg(GR_RGB(128, 128, 128));
++    GrLine(win, gc, 0, y, WIN_W - 1, y);
++    set_fg(GR_RGB(255, 255, 255));
++    GrLine(win, gc, 0, y + 1, WIN_W - 1, y + 1);
++    set_fg(FGCOLOR);
+ 
+     status[0] = '\0';
+-    strcat(status, "nxedit ELKS swap  ");
+     if (current_file[0] != '\0') {
+-        strncat(status, current_file, sizeof(status) - strlen(status) - 1);
++        strncat(status, current_file, sizeof(status) - 1);
+     } else {
+-        strncat(status, "(no file)", sizeof(status) - strlen(status) - 1);
++        strcat(status, "Untitled");
++    }
++    if (doc_dirty) {
++        strncat(status, "  (modified)", sizeof(status) - strlen(status) - 1);
+     }
+ 
+-    GrText(win, gc, LEFT_MARGIN, y, status, strlen(status), GR_TFASCII);
++    GrSetGCBackground(gc, GR_RGB(192, 192, 192));
++    GrText(win, gc, LEFT_MARGIN, WIN_H - 3, status, strlen(status), GR_TFASCII);
++    GrSetGCBackground(gc, BGCOLOR);
+ }
+ 
+ static void redraw(void)
+@@ -1199,10 +1222,19 @@ static KeyInfo translate_key(GR_EVENT_KEYSTROKE *ks)
+         k.ctrl = 1;
+     }
+ 
+-    if (k.ctrl && (ch == 's' || ch == 'S' || key == 's' || key == 'S')) {
++    /* Ctrl+letter may come as the letter with Ctrl, or as a control code */
++    if ((k.ctrl && (ch == 's' || ch == 'S')) || ch == 19) {
+         k.code = K_SAVE;
+         return k;
+     }
++    if ((k.ctrl && (ch == 'o' || ch == 'O')) || ch == 15) {
++        k.code = K_OPEN;
++        return k;
++    }
++    if ((k.ctrl && (ch == 'n' || ch == 'N')) || ch == 14) {
++        k.code = K_NEW;
++        return k;
++    }
+ 
+     /*
+      * Special key names vary slightly between Nano-X versions. These #ifdefs
+@@ -1251,6 +1283,9 @@ static KeyInfo translate_key(GR_EVENT_KEYSTROKE *ks)
+     return k;
+ }
+ 
++static void file_command(int cmd);
++enum { M_NEW, M_OPEN, M_SAVE, M_SAVEAS, M_SEP, M_EXIT, M_COUNT };
++
+ static int handle_key(GR_EVENT_KEYSTROKE *ks)
+ {
+     KeyInfo k;
+@@ -1277,9 +1312,16 @@ static int handle_key(GR_EVENT_KEYSTROKE *ks)
+         break;
+ 
+     case K_SAVE:
+-        save_file();
+-        paint_set(PAINT_STATUS, cy, cx);
+-        break;
++        file_command(M_SAVE);
++        return 0;
++
++    case K_NEW:
++        file_command(M_NEW);
++        return 0;
++
++    case K_OPEN:
++        file_command(M_OPEN);
++        return 0;
+ 
+     //FIXME arrow keys not working, currently returning ESC [ A etc
+     //case K_ESC:
+@@ -1393,10 +1435,817 @@ static int handle_key(GR_EVENT_KEYSTROKE *ks)
+         break;
+     }
+ 
++    if ((k.code == K_TEXT || k.code == K_BS || k.code == K_DEL ||
++         k.code == K_ENTER || k.code == K_TAB) &&
++        paint_action.mode != PAINT_NONE && !doc_dirty) {
++        doc_dirty = 1;
++        draw_status();
++    }
++
+     keep_cursor_visible();
+     return 0;
+ }
+ 
++/* ---------- SX-ELKS: menu bar, File menu and file dialogs ---------- */
++
++/*
++ * The editor window is a frame with a menu bar (File) on top and the text
++ * area below. File > New, Open..., Save, Save As... and Exit; Ctrl+N,
++ * Ctrl+O and Ctrl+S do the same. Open and Save As show a dialog with the
++ * files in a folder and a name field. Unsaved changes are asked about
++ * before New, Open and closing.
++ */
++#define MBAR_H      20
++#define C_FACE      GR_RGB(192, 192, 192)
++#define C_SHADOW    GR_RGB(128, 128, 128)
++#define C_NAVY      GR_RGB(0, 0, 128)
++#define C_WHITE     GR_RGB(255, 255, 255)
++#define C_BLACK     GR_RGB(0, 0, 0)
++
++static GR_WINDOW_ID frame, mbar, fmenu, dlg;
++static GR_GC_ID ugc;            /* menus and dialogs, proportional font */
++static int ufont_h = 13;
++/* File menu */
++static const char *const fm_label[M_COUNT] = {
++    "New", "Open...", "Save", "Save As...", NULL, "Exit"
++};
++static const char *const fm_accel[M_COUNT] = {
++    "Ctrl+N", "Ctrl+O", "Ctrl+S", NULL, NULL, NULL
++};
++#define FM_W        150
++#define FM_ITEM_H   18
++#define FM_SEP_H    8
++static int fm_sel = -1;
++
++/* dialogs */
++enum { D_NONE, D_OPEN, D_SAVEAS, D_ASK, D_MSG };
++enum { AFTER_NONE, AFTER_NEW, AFTER_OPEN, AFTER_EXIT };
++static int dlg_kind = D_NONE;
++static int after_ask;           /* what Yes/No in "Save changes?" go on to */
++static int quit_now;
++static char msg_text[80];
++
++#define FD_W        300
++#define FD_H        244
++#define FD_LIST_X   8
++#define FD_LIST_Y   44
++#define FD_LIST_W   284
++#define FD_ROW_H    13
++#define FD_ROWS     10
++#define FD_MAXF     64
++#define FD_NAMELEN  24
++static char fd_dir[80];
++static char fd_name[64];
++static char fd_names[FD_MAXF][FD_NAMELEN];
++static unsigned char fd_isdir[FD_MAXF];
++static int fd_n, fd_top, fd_sel = -1;
++static GR_TIMEOUT fd_click_time;
++static int fd_click_item = -1;
++
++/* buttons: x, y, w, h */
++#define BTN_W       75
++#define BTN_H       22
++
++static void ui_fill(GR_WINDOW_ID w, GR_COLOR c, int x, int y, int wd, int ht)
++{
++    GrSetGCForeground(ugc, c);
++    GrFillRect(w, ugc, x, y, wd, ht);
++}
++
++static void ui_box(GR_WINDOW_ID w, int x, int y, int wd, int ht,
++                   GR_COLOR tl, GR_COLOR br)
++{
++    GrSetGCForeground(ugc, tl);
++    GrLine(w, ugc, x, y, x + wd - 1, y);
++    GrLine(w, ugc, x, y, x, y + ht - 1);
++    GrSetGCForeground(ugc, br);
++    GrLine(w, ugc, x, y + ht - 1, x + wd - 1, y + ht - 1);
++    GrLine(w, ugc, x + wd - 1, y, x + wd - 1, y + ht - 1);
++}
++
++static void ui_raised(GR_WINDOW_ID w, int x, int y, int wd, int ht)
++{
++    ui_box(w, x, y, wd, ht, C_WHITE, C_BLACK);
++    ui_box(w, x + 1, y + 1, wd - 2, ht - 2, C_FACE, C_SHADOW);
++}
++
++static void ui_sunken(GR_WINDOW_ID w, int x, int y, int wd, int ht)
++{
++    ui_box(w, x, y, wd, ht, C_SHADOW, C_WHITE);
++    ui_box(w, x + 1, y + 1, wd - 2, ht - 2, C_BLACK, C_FACE);
++}
++
++static void ui_text(GR_WINDOW_ID w, GR_COLOR c, int x, int y, const char *s)
++{
++    GrSetGCForeground(ugc, c);
++    GrText(w, ugc, x, y, (void *)s, strlen(s), GR_TFASCII | GR_TFTOP);
++}
++
++static int ui_text_w(const char *s)
++{
++    GR_SIZE w, h, b;
++
++    GrGetGCTextSize(ugc, (void *)s, strlen(s), GR_TFASCII, &w, &h, &b);
++    return w;
++}
++
++static void ui_button(GR_WINDOW_ID w, int x, int y, const char *label, int def)
++{
++    ui_fill(w, C_FACE, x, y, BTN_W, BTN_H);
++    if (def) {
++        ui_box(w, x, y, BTN_W, BTN_H, C_BLACK, C_BLACK);
++        ui_raised(w, x + 1, y + 1, BTN_W - 2, BTN_H - 2);
++    } else
++        ui_raised(w, x, y, BTN_W, BTN_H);
++    ui_text(w, C_BLACK, x + (BTN_W - ui_text_w(label)) / 2,
++            y + (BTN_H - ufont_h) / 2, label);
++}
++
++static int in_box(int px, int py, int x, int y, int w, int h)
++{
++    return px >= x && py >= y && px < x + w && py < y + h;
++}
++
++static const char *base_name(const char *path)
++{
++    const char *s = strrchr(path, '/');
++
++    return s ? s + 1 : path;
++}
++
++static void set_title(void)
++{
++    GR_WM_PROPERTIES p;
++    char t[64];
++
++    strcpy(t, TITLE);
++    if (current_file[0]) {
++        strcat(t, " - ");
++        strncat(t, base_name(current_file), sizeof(t) - strlen(t) - 1);
++    }
++    p.flags = GR_WM_FLAGS_TITLE;
++    p.title = (char *)t;
++    GrSetWMProperties(frame, &p);
++}
++
++/* ----- menu bar and File menu ----- */
++
++static void draw_mbar(void)
++{
++    ui_fill(mbar, C_FACE, 0, 0, WIN_W, MBAR_H);
++    if (fmenu) {
++        ui_box(mbar, 2, 1, 34, MBAR_H - 2, C_SHADOW, C_WHITE);
++        ui_text(mbar, C_BLACK, 10, (MBAR_H - ufont_h) / 2 + 1, "File");
++    } else
++        ui_text(mbar, C_BLACK, 9, (MBAR_H - ufont_h) / 2, "File");
++}
++
++static int fm_item_top(int i)
++{
++    int k, y = 3;
++
++    for (k = 0; k < i; k++)
++        y += fm_label[k] ? FM_ITEM_H : FM_SEP_H;
++    return y;
++}
++
++static void fm_draw_item(int i)
++{
++    int y = fm_item_top(i);
++
++    if (!fm_label[i]) {
++        GrSetGCForeground(ugc, C_SHADOW);
++        GrLine(fmenu, ugc, 3, y + 3, FM_W - 4, y + 3);
++        GrSetGCForeground(ugc, C_WHITE);
++        GrLine(fmenu, ugc, 3, y + 4, FM_W - 4, y + 4);
++        return;
++    }
++    ui_fill(fmenu, i == fm_sel ? C_NAVY : C_FACE, 3, y, FM_W - 6, FM_ITEM_H);
++    ui_text(fmenu, i == fm_sel ? C_WHITE : C_BLACK, 20,
++            y + (FM_ITEM_H - ufont_h) / 2, fm_label[i]);
++    if (fm_accel[i])
++        ui_text(fmenu, i == fm_sel ? C_WHITE : C_BLACK, 88,
++                y + (FM_ITEM_H - ufont_h) / 2, fm_accel[i]);
++}
++
++static void fm_draw(void)
++{
++    int i, h = fm_item_top(M_COUNT) + 3;
++
++    ui_fill(fmenu, C_FACE, 0, 0, FM_W, h);
++    ui_raised(fmenu, 0, 0, FM_W, h);
++    for (i = 0; i < M_COUNT; i++)
++        fm_draw_item(i);
++}
++
++static void fm_open(void)
++{
++    if (fmenu || dlg_kind != D_NONE)
++        return;
++    fm_sel = -1;
++    fmenu = GrNewWindow(frame, 2, MBAR_H - 1, FM_W, fm_item_top(M_COUNT) + 3,
++                        0, C_FACE, 0);
++    GrSelectEvents(fmenu, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
++                   GR_EVENT_MASK_MOUSE_MOTION);
++    GrMapWindow(fmenu);
++    GrRaiseWindow(fmenu);
++    draw_mbar();
++}
++
++static void fm_close(void)
++{
++    if (!fmenu)
++        return;
++    GrDestroyWindow(fmenu);
++    fmenu = 0;
++    draw_mbar();
++}
++
++static int fm_hit(int y)
++{
++    int i;
++
++    for (i = 0; i < M_COUNT; i++)
++        if (fm_label[i] && y >= fm_item_top(i) && y < fm_item_top(i) + FM_ITEM_H)
++            return i;
++    return -1;
++}
++
++static void fm_select(int i)
++{
++    int old = fm_sel;
++
++    if (i == old)
++        return;
++    fm_sel = i;
++    if (old >= 0)
++        fm_draw_item(old);
++    if (i >= 0)
++        fm_draw_item(i);
++}
++
++static void fm_step(int dir)
++{
++    int i = fm_sel;
++
++    do {
++        i += dir;
++        if (i < 0)
++            i = M_COUNT - 1;
++        if (i >= M_COUNT)
++            i = 0;
++    } while (!fm_label[i]);
++    fm_select(i);
++}
++
++/* ----- dialogs ----- */
++
++static void file_command(int cmd);
++
++static void dlg_open(int kind, int w, int h, const char *title)
++{
++    GR_WM_PROPERTIES p;
++    int x = (WIN_W - w) / 2, y = MBAR_H + (WIN_H - h) / 2;
++
++    fm_close();
++    dlg_kind = kind;
++    dlg = GrNewWindow(frame, x, y, w, h, 0, C_FACE, 0);
++    p.flags = GR_WM_FLAGS_TITLE;
++    p.title = (char *)title;
++    GrSetWMProperties(dlg, &p);
++    GrSelectEvents(dlg, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
++    GrMapWindow(dlg);
++    GrRaiseWindow(dlg);
++}
++
++static void dlg_close(void)
++{
++    if (dlg)
++        GrDestroyWindow(dlg);
++    dlg = 0;
++    dlg_kind = D_NONE;
++}
++
++static void message_box(const char *text)
++{
++    strncpy(msg_text, text, sizeof(msg_text) - 1);
++    msg_text[sizeof(msg_text) - 1] = '\0';
++    dlg_open(D_MSG, 260, 80, "Text Editor");
++}
++
++/* "Save changes?" box size and buttons */
++#define ASK_W       260
++#define ASK_H       90
++static const char *const ask_btn[3] = { "Yes", "No", "Cancel" };
++
++static void draw_dlg_frame(int w, int h, const char *title)
++{
++    ui_fill(dlg, C_FACE, 0, 0, w, h);
++    ui_raised(dlg, 0, 0, w, h);
++    ui_fill(dlg, C_NAVY, 3, 3, w - 6, 18);
++    ui_text(dlg, C_WHITE, 8, 3 + (18 - ufont_h) / 2, title);
++}
++
++/* the file dialog's list of names, folders first, sorted */
++static int fd_cmp(int a, int b)
++{
++    if (fd_isdir[a] != fd_isdir[b])
++        return fd_isdir[b] - fd_isdir[a];
++    return strcmp(fd_names[a], fd_names[b]);
++}
++
++static void fd_join(char *out, int size, const char *dir, const char *name)
++{
++    if (name[0] == '/')
++        strncpy(out, name, size - 1);
++    else if (!strcmp(dir, "/"))
++        snprintf(out, size, "/%s", name);
++    else
++        snprintf(out, size, "%s/%s", dir, name);
++    out[size - 1] = '\0';
++}
++
++static void fd_scan(void)
++{
++    DIR *d = opendir(fd_dir);
++    struct dirent *e;
++    struct stat st;
++    char path[120];
++    int i, j;
++
++    fd_n = 0;
++    fd_top = 0;
++    fd_sel = -1;
++    if (!d)
++        return;
++    if (strcmp(fd_dir, "/")) {
++        strcpy(fd_names[0], "..");
++        fd_isdir[0] = 1;
++        fd_n = 1;
++    }
++    while ((e = readdir(d)) != NULL && fd_n < FD_MAXF) {
++        if (e->d_name[0] == '.')
++            continue;
++        strncpy(fd_names[fd_n], e->d_name, FD_NAMELEN - 1);
++        fd_names[fd_n][FD_NAMELEN - 1] = '\0';
++        fd_join(path, sizeof(path), fd_dir, e->d_name);
++        fd_isdir[fd_n] = (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
++        fd_n++;
++    }
++    closedir(d);
++    /* insertion sort, keeping ".." first */
++    for (i = (fd_n && !strcmp(fd_names[0], "..")) ? 2 : 1; i < fd_n; i++) {
++        for (j = i; j > 0 && strcmp(fd_names[j - 1], "..") && fd_cmp(j - 1, j) > 0; j--) {
++            char t[FD_NAMELEN];
++            unsigned char td;
++
++            strcpy(t, fd_names[j]);
++            strcpy(fd_names[j], fd_names[j - 1]);
++            strcpy(fd_names[j - 1], t);
++            td = fd_isdir[j];
++            fd_isdir[j] = fd_isdir[j - 1];
++            fd_isdir[j - 1] = td;
++        }
++    }
++}
++
++static void fd_draw_list(void)
++{
++    int i, y;
++
++    ui_fill(dlg, C_WHITE, FD_LIST_X + 2, FD_LIST_Y + 2, FD_LIST_W - 4,
++            FD_ROWS * FD_ROW_H + 4);
++    for (i = 0; i < FD_ROWS && fd_top + i < fd_n; i++) {
++        int k = fd_top + i;
++        char buf[FD_NAMELEN + 2];
++
++        y = FD_LIST_Y + 4 + i * FD_ROW_H;
++        strcpy(buf, fd_names[k]);
++        if (fd_isdir[k])
++            strcat(buf, "/");
++        if (k == fd_sel) {
++            ui_fill(dlg, C_NAVY, FD_LIST_X + 3, y, FD_LIST_W - 6, FD_ROW_H);
++            ui_text(dlg, C_WHITE, FD_LIST_X + 6, y, buf);
++        } else
++            ui_text(dlg, C_BLACK, FD_LIST_X + 6, y, buf);
++    }
++    if (fd_n > FD_ROWS) {           /* simple scroll marks */
++        if (fd_top > 0)
++            ui_text(dlg, C_SHADOW, FD_LIST_X + FD_LIST_W - 14, FD_LIST_Y + 4, "^");
++        if (fd_top + FD_ROWS < fd_n)
++            ui_text(dlg, C_SHADOW, FD_LIST_X + FD_LIST_W - 14,
++                    FD_LIST_Y + 4 + (FD_ROWS - 1) * FD_ROW_H, "v");
++    }
++}
++
++#define FD_FIELD_Y  (FD_LIST_Y + FD_ROWS * FD_ROW_H + 16)
++#define FD_BTN_Y    (FD_H - BTN_H - 10)
++
++static void fd_draw_field(void)
++{
++    int fx = 76, fw = FD_W - fx - 8;
++    const char *s = fd_name;
++
++    ui_fill(dlg, C_WHITE, fx + 2, FD_FIELD_Y + 2, fw - 4, 16);
++    while (*s && ui_text_w(s) > fw - 12)   /* show the end of a long name */
++        s++;
++    ui_text(dlg, C_BLACK, fx + 4, FD_FIELD_Y + 4, s);
++    GrSetGCForeground(ugc, C_BLACK);        /* text cursor */
++    GrLine(dlg, ugc, fx + 5 + ui_text_w(s), FD_FIELD_Y + 4,
++           fx + 5 + ui_text_w(s), FD_FIELD_Y + 4 + ufont_h - 1);
++}
++
++static void fd_draw(void)
++{
++    char look[100];
++    int fx = 76, fw = FD_W - fx - 8;
++
++    draw_dlg_frame(FD_W, FD_H, dlg_kind == D_OPEN ? "Open" : "Save As");
++    snprintf(look, sizeof(look), "Folder: %s", fd_dir);
++    ui_fill(dlg, C_FACE, 8, FD_LIST_Y - 4 - ufont_h, FD_W - 16, ufont_h);
++    ui_text(dlg, C_BLACK, 8, FD_LIST_Y - 4 - ufont_h, look);
++    ui_sunken(dlg, FD_LIST_X, FD_LIST_Y, FD_LIST_W, FD_ROWS * FD_ROW_H + 8);
++    fd_draw_list();
++    ui_text(dlg, C_BLACK, 8, FD_FIELD_Y + 4, "File name:");
++    ui_sunken(dlg, fx, FD_FIELD_Y, fw, 20);
++    fd_draw_field();
++    ui_button(dlg, FD_W - 2 * BTN_W - 16, FD_BTN_Y,
++              dlg_kind == D_OPEN ? "Open" : "Save", 1);
++    ui_button(dlg, FD_W - BTN_W - 8, FD_BTN_Y, "Cancel", 0);
++}
++
++static void fd_show(int kind)
++{
++    char *s;
++
++    /* start in the current file's folder, else /root */
++    if (current_file[0] == '/' && (s = strrchr(current_file, '/')) != NULL) {
++        int n = s - current_file;
++
++        if (n == 0)
++            n = 1;
++        if (n > (int)sizeof(fd_dir) - 1)
++            n = sizeof(fd_dir) - 1;
++        memcpy(fd_dir, current_file, n);
++        fd_dir[n] = '\0';
++    } else if (!fd_dir[0]) {
++        struct stat st;
++
++        strcpy(fd_dir, stat("/root", &st) == 0 ? "/root" : "/");
++    }
++    if (kind == D_SAVEAS && current_file[0])
++        strncpy(fd_name, base_name(current_file), sizeof(fd_name) - 1);
++    else
++        fd_name[0] = '\0';
++    fd_name[sizeof(fd_name) - 1] = '\0';
++    fd_scan();
++    dlg_open(kind, FD_W, FD_H, kind == D_OPEN ? "Open" : "Save As");
++}
++
++static void fd_up(void)
++{
++    char *s = strrchr(fd_dir, '/');
++
++    if (!s)
++        return;
++    if (s == fd_dir)
++        fd_dir[1] = '\0';
++    else
++        *s = '\0';
++}
++
++static void after_done(void);
++static void load_file(const char *name);
++static int save_file(void);
++
++static void fd_ok(void)
++{
++    char path[120];
++    struct stat st;
++
++    if (!fd_name[0])
++        return;
++    if (!strcmp(fd_name, "..")) {
++        fd_up();
++        fd_name[0] = '\0';
++        fd_scan();
++        fd_draw();
++        return;
++    }
++    fd_join(path, sizeof(path), fd_dir, fd_name);
++    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {     /* go into it */
++        strncpy(fd_dir, path, sizeof(fd_dir) - 1);
++        fd_dir[sizeof(fd_dir) - 1] = '\0';
++        fd_name[0] = '\0';
++        fd_scan();
++        fd_draw();
++        return;
++    }
++    if (dlg_kind == D_OPEN) {
++        if (stat(path, &st) < 0) {
++            dlg_close();
++            message_box("That file doesn't exist.");
++            return;
++        }
++        dlg_close();
++        load_file(path);
++        doc_dirty = 0;
++        scroll_y = 0;
++        set_title();
++        redraw();
++    } else {
++        char old[sizeof(current_file)];
++
++        strcpy(old, current_file);
++        strncpy(current_file, path, sizeof(current_file) - 1);
++        current_file[sizeof(current_file) - 1] = '\0';
++        dlg_close();
++        if (save_file() < 0) {
++            strcpy(current_file, old);
++            message_box("Could not save the file.");
++            return;
++        }
++        doc_dirty = 0;
++        set_title();
++        draw_status();
++        after_done();
++    }
++}
++
++static void fd_pick(int k, int open_it)
++{
++    if (k < 0 || k >= fd_n)
++        return;
++    fd_sel = k;
++    strcpy(fd_name, fd_names[k]);
++    fd_draw_list();
++    fd_draw_field();
++    if (open_it || fd_isdir[k])
++        fd_ok();
++}
++
++static void fd_key(int ch)
++{
++    int len = strlen(fd_name);
++
++    if (ch == MWKEY_ESCAPE || ch == 27) {
++        dlg_close();
++        after_ask = AFTER_NONE;
++    } else if (ch == MWKEY_ENTER || ch == '\r' || ch == '\n') {
++        fd_ok();
++    } else if (ch == MWKEY_BACKSPACE || ch == 8) {
++        if (len > 0) {
++            fd_name[len - 1] = '\0';
++            fd_draw_field();
++        }
++    } else if (ch == MWKEY_UP || ch == MWKEY_DOWN) {
++        int k = fd_sel + (ch == MWKEY_UP ? -1 : 1);
++
++        if (k < 0 || k >= fd_n)
++            return;
++        if (k < fd_top)
++            fd_top = k;
++        if (k >= fd_top + FD_ROWS)
++            fd_top = k - FD_ROWS + 1;
++        fd_sel = k;
++        strcpy(fd_name, fd_names[k]);
++        fd_draw_list();
++        fd_draw_field();
++    } else if (ch >= 32 && ch < 127 && len < (int)sizeof(fd_name) - 1) {
++        fd_name[len] = ch;
++        fd_name[len + 1] = '\0';
++        fd_draw_field();
++    }
++}
++
++static void fd_button(int x, int y, GR_TIMEOUT t)
++{
++    if (in_box(x, y, FD_LIST_X, FD_LIST_Y, FD_LIST_W, FD_ROWS * FD_ROW_H + 8)) {
++        int row = (y - FD_LIST_Y - 4) / FD_ROW_H, k = fd_top + row;
++
++        if (fd_n > FD_ROWS && x > FD_LIST_X + FD_LIST_W - 20) {   /* scroll */
++            if (row < FD_ROWS / 2 && fd_top > 0)
++                fd_top -= FD_ROWS - 1;
++            else if (row >= FD_ROWS / 2 && fd_top + FD_ROWS < fd_n)
++                fd_top += FD_ROWS - 1;
++            if (fd_top > fd_n - FD_ROWS)
++                fd_top = fd_n - FD_ROWS;
++            if (fd_top < 0)
++                fd_top = 0;
++            fd_draw_list();
++            return;
++        }
++        if (row >= 0 && row < FD_ROWS && k < fd_n) {
++            int dbl = (k == fd_click_item && t - fd_click_time < 600);
++
++            fd_click_item = dbl ? -1 : k;
++            fd_click_time = t;
++            fd_pick(k, dbl);
++        }
++    } else if (in_box(x, y, FD_W - 2 * BTN_W - 16, FD_BTN_Y, BTN_W, BTN_H)) {
++        fd_ok();
++    } else if (in_box(x, y, FD_W - BTN_W - 8, FD_BTN_Y, BTN_W, BTN_H)) {
++        dlg_close();
++        after_ask = AFTER_NONE;
++    }
++}
++
++/* ----- "Save changes?" and message boxes ----- */
++
++static void ask_draw(void)
++{
++    char line[80];
++    int i;
++
++    draw_dlg_frame(ASK_W, ASK_H, "Text Editor");
++    snprintf(line, sizeof(line), "Save changes to %s?",
++             current_file[0] ? base_name(current_file) : "Untitled");
++    ui_text(dlg, C_BLACK, 12, 30, line);
++    for (i = 0; i < 3; i++)
++        ui_button(dlg, 12 + i * (BTN_W + 5), ASK_H - BTN_H - 10, ask_btn[i], i == 0);
++}
++
++static void msg_draw(void)
++{
++    draw_dlg_frame(260, 80, "Text Editor");
++    ui_text(dlg, C_BLACK, 12, 30, msg_text);
++    ui_button(dlg, (260 - BTN_W) / 2, 80 - BTN_H - 8, "OK", 1);
++}
++
++static void ask_choose(int i)
++{
++    dlg_close();
++    if (i == 2) {                   /* Cancel */
++        after_ask = AFTER_NONE;
++        return;
++    }
++    if (i == 0) {                   /* Yes: save first */
++        if (!current_file[0]) {
++            fd_show(D_SAVEAS);      /* goes on in after_done() */
++            return;
++        }
++        if (save_file() < 0) {
++            after_ask = AFTER_NONE;
++            message_box("Could not save the file.");
++            return;
++        }
++    }
++    doc_dirty = 0;
++    after_done();
++}
++
++/* the New/Open/Exit that waited for "Save changes?" */
++static void after_done(void)
++{
++    int a = after_ask;
++
++    after_ask = AFTER_NONE;
++    switch (a) {
++    case AFTER_NEW:
++        current_file[0] = '\0';
++        doc_new_empty();
++        doc_dirty = 0;
++        scroll_y = 0;
++        set_title();
++        redraw();
++        break;
++    case AFTER_OPEN:
++        fd_show(D_OPEN);
++        break;
++    case AFTER_EXIT:
++        quit_now = 1;
++        break;
++    }
++}
++
++static void file_command(int cmd)
++{
++    fm_close();
++    if (dlg_kind != D_NONE)
++        return;
++    switch (cmd) {
++    case M_NEW:
++    case M_OPEN:
++    case M_EXIT:
++        after_ask = cmd == M_NEW ? AFTER_NEW : cmd == M_OPEN ? AFTER_OPEN : AFTER_EXIT;
++        if (doc_dirty)
++            dlg_open(D_ASK, ASK_W, ASK_H, "Text Editor");
++        else
++            after_done();
++        break;
++    case M_SAVE:
++        if (!current_file[0]) {
++            fd_show(D_SAVEAS);
++            break;
++        }
++        if (save_file() < 0)
++            message_box("Could not save the file.");
++        else {
++            doc_dirty = 0;
++            draw_status();
++        }
++        break;
++    case M_SAVEAS:
++        fd_show(D_SAVEAS);
++        break;
++    }
++}
++
++static void dlg_expose(void)
++{
++    if (dlg_kind == D_OPEN || dlg_kind == D_SAVEAS)
++        fd_draw();
++    else if (dlg_kind == D_ASK)
++        ask_draw();
++    else if (dlg_kind == D_MSG)
++        msg_draw();
++}
++
++static void dlg_button(int x, int y, GR_TIMEOUT t)
++{
++    int i;
++
++    if (dlg_kind == D_OPEN || dlg_kind == D_SAVEAS)
++        fd_button(x, y, t);
++    else if (dlg_kind == D_ASK) {
++        for (i = 0; i < 3; i++)
++            if (in_box(x, y, 12 + i * (BTN_W + 5), ASK_H - BTN_H - 10, BTN_W, BTN_H))
++                ask_choose(i);
++    } else if (dlg_kind == D_MSG) {
++        if (in_box(x, y, (260 - BTN_W) / 2, 80 - BTN_H - 8, BTN_W, BTN_H)) {
++            dlg_close();
++            after_ask = AFTER_NONE;
++        }
++    }
++}
++
++/* keys while a dialog is up; returns 1 if used */
++static int dlg_key(int ch)
++{
++    switch (dlg_kind) {
++    case D_OPEN:
++    case D_SAVEAS:
++        fd_key(ch);
++        return 1;
++    case D_ASK:
++        if (ch == 'y' || ch == 'Y' || ch == MWKEY_ENTER || ch == '\r')
++            ask_choose(0);
++        else if (ch == 'n' || ch == 'N')
++            ask_choose(1);
++        else if (ch == MWKEY_ESCAPE || ch == 27 || ch == 'c' || ch == 'C')
++            ask_choose(2);
++        return 1;
++    case D_MSG:
++        if (ch == MWKEY_ENTER || ch == '\r' || ch == MWKEY_ESCAPE || ch == 27) {
++            dlg_close();
++            after_ask = AFTER_NONE;
++        }
++        return 1;
++    }
++    return 0;
++}
++
++/* keys while the File menu is open; returns 1 if used */
++static int fm_key(int ch)
++{
++    if (!fmenu)
++        return 0;
++    if (ch == MWKEY_UP)
++        fm_step(-1);
++    else if (ch == MWKEY_DOWN)
++        fm_step(1);
++    else if ((ch == MWKEY_ENTER || ch == '\r') && fm_sel >= 0)
++        file_command(fm_sel);
++    else if (ch == MWKEY_ESCAPE || ch == 27 || ch == MWKEY_F10)
++        fm_close();
++    return 1;
++}
++
++/* click in the text: move the cursor there */
++static void click_text(int x, int y)
++{
++    unsigned short old_cx = cx, old_cy = cy;
++    int line, col;
++
++    line = first_visible_line() + (y - (TOP_MARGIN - LINE_HEIGHT + 2)) / LINE_HEIGHT;
++    if (y < TOP_MARGIN - LINE_HEIGHT + 2 || line - first_visible_line() >= visible_rows_count())
++        return;
++    if (line >= (int)line_count)
++        line = line_count - 1;
++    if (line < 0)
++        line = 0;
++    cy = line;
++    load_edit_line(cy);
++    col = (x - LEFT_MARGIN + CHAR_WIDTH / 2) / CHAR_WIDTH;
++    if (col < 0)
++        col = 0;
++    if (col > edit_len)
++        col = edit_len;
++    cx = col;
++    retype_cursor_char_no_rect(old_cy, old_cx);
++    draw_cursor();
++}
++
+ /* ---------- Nano-X setup and main ---------- */
+ 
+ static int nx_init(void)
+@@ -1415,14 +2264,26 @@ static int nx_init(void)
+     WIN_W = COLS * CHAR_WIDTH;
+     WIN_H = LINES * LINE_HEIGHT;
+ 
+-    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID,
+-        -1, -1, WIN_W, WIN_H, BGCOLOR);
++    /* SX-ELKS: a frame with the menu bar above the text area */
++    frame = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID,
++        -1, -1, WIN_W, WIN_H + MBAR_H, C_FACE);
++    mbar = GrNewWindow(frame, 0, 0, WIN_W, MBAR_H, 0, C_FACE, 0);
++    win = GrNewWindow(frame, 0, MBAR_H, WIN_W, WIN_H, 0, BGCOLOR, 0);
+ 
+-    if (win == 0) {
++    if (frame == 0 || win == 0) {
+         GrClose();
+         return -1;
+     }
+ 
++    ugc = GrNewGC();
++    GrSetGCUseBackground(ugc, GR_FALSE);
++    {
++        GR_SIZE w, h, b;
++
++        GrGetGCTextSize(ugc, "Ay", 2, GR_TFASCII, &w, &h, &b);
++        ufont_h = h;
++    }
++
+     gc = GrNewGC();
+     if (gc == 0) {
+         GrClose();
+@@ -1433,12 +2294,14 @@ static int nx_init(void)
+     GrSetGCForeground(gc, FGCOLOR);
+     GrSetGCBackground(gc, BGCOLOR);
+ 
+-    GrSelectEvents(win,
+-                   GR_EVENT_MASK_EXPOSURE |
+-                   GR_EVENT_MASK_KEY_DOWN |
+-                   GR_EVENT_MASK_CLOSE_REQ);
++    GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
++    GrSelectEvents(mbar, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
++    GrSelectEvents(frame, GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+ 
+     GrMapWindow(win);
++    GrMapWindow(mbar);
++    GrMapWindow(frame);
++    set_title();
+     return 0;
+ }
+ 
+@@ -1456,7 +2319,8 @@ int main(int argc, char **argv)
+         if (strcmp(argv[1], "-h") == 0) {
+             printf("nxedit - ELKS/Nano-X swap-backed editor\n");
+             printf("Usage: nxedit [file]\n");
+-            printf("Controls: arrows, Home/End, PgUp/PgDn, Ctrl-S save, Esc quit\n");
++            printf("Controls: arrows, Home/End, PgUp/PgDn, Ctrl-N new, Ctrl-O open,\n"
++                   "Ctrl-S save, F10 File menu\n");
+             return 0;
+         }
+ 
+@@ -1482,17 +2346,61 @@ int main(int argc, char **argv)
+     }
+ 
+     quit = 0;
+-    redraw();
+ 
+-    while (!quit) {
++    while (!quit && !quit_now) {
+         GrGetNextEvent(&ev);
+ 
+         switch (ev.type) {
+         case GR_EVENT_TYPE_EXPOSURE:
+-            redraw();
++            if (ev.exposure.wid == win)
++                redraw();
++            else if (ev.exposure.wid == mbar)
++                draw_mbar();
++            else if (fmenu && ev.exposure.wid == fmenu)
++                fm_draw();
++            else if (dlg && ev.exposure.wid == dlg)
++                dlg_expose();
++            break;
++
++        case GR_EVENT_TYPE_BUTTON_DOWN:
++            if (dlg && ev.button.wid == dlg) {
++                dlg_button(ev.button.x, ev.button.y, ev.button.time);
++            } else if (dlg_kind != D_NONE) {
++                break;                  /* the dialog has to be answered */
++            } else if (fmenu && ev.button.wid == fmenu) {
++                int i = fm_hit(ev.button.y);
++                if (i >= 0)
++                    file_command(i);
++            } else if (ev.button.wid == mbar) {
++                if (fmenu)
++                    fm_close();
++                else if (ev.button.x < 40)
++                    fm_open();
++            } else if (ev.button.wid == win) {
++                if (fmenu)
++                    fm_close();
++                else
++                    click_text(ev.button.x, ev.button.y);
++            }
++            break;
++
++        case GR_EVENT_TYPE_MOUSE_MOTION:
++            if (fmenu && ev.mouse.wid == fmenu)
++                fm_select(fm_hit(ev.mouse.y));
+             break;
+ 
+         case GR_EVENT_TYPE_KEY_DOWN:
++            if (dlg_kind != D_NONE) {
++                dlg_key(ev.keystroke.ch);
++                break;
++            }
++            if (fm_key(ev.keystroke.ch))
++                break;
++            if (ev.keystroke.ch == MWKEY_F10) {
++                fm_open();
++                fm_step(1);
++                break;
++            }
+             old_cx = cx;
+             old_cy = cy;
+             old_scroll_y = scroll_y;
+@@ -1501,7 +2409,8 @@ int main(int argc, char **argv)
+             break;
+ 
+         case GR_EVENT_TYPE_CLOSE_REQ:
+-            quit = 1;
++            if (dlg_kind == D_NONE)
++                file_command(M_EXIT);
+             break;
+ 
+         default:
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index 3004c41..919deee 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -192,6 +192,184 @@ void    pos_xaxis(int c);       /* cursor position x axis for ansi */
+ void    pos_yaxis(int c);       /* cursor position x axis for ansi */
+ void    rendition(int escvalue);
+ 
++/*
++ * SX-ELKS: a copy of the screen as characters and colours, so the text can
++ * be painted again when a window that covered the terminal goes away.
++ * Every GrText, GrFillRect, GrCopyArea and GrClearWindow on the terminal
++ * window also updates this copy (the macros below send the calls through
++ * the sh_ functions). Colours are kept as indexes into a small table, so
++ * the copy costs about 4 KB.
++ */
++#define SH_NCOL     16
++static unsigned char sh_ch[stdrow][stdcol];
++static unsigned char sh_at[stdrow][stdcol];   /* fg index low, bg high */
++static GR_COLOR sh_cols[SH_NCOL];
++static int sh_ncols;
++static GR_COLOR sh_fg, sh_bg;
++static int sh_xor;
++
++static int
++sh_colour(GR_COLOR c)
++{
++    int     i;
++
++    for (i = 0; i < sh_ncols; i++)
++        if (sh_cols[i] == c)
++            return i;
++    if (sh_ncols < SH_NCOL) {
++        sh_cols[sh_ncols] = c;
++        return sh_ncols++;
++    }
++    return 0;
++}
++
++static void
++sh_set(int r, int c, int ch, GR_COLOR fg, GR_COLOR bg)
++{
++    if (r < 0 || r >= stdrow || c < 0 || c >= stdcol)
++        return;
++    sh_ch[r][c] = ch;
++    sh_at[r][c] = sh_colour(fg) | (sh_colour(bg) << 4);
++}
++
++static void
++sh_setfg(GR_GC_ID gc, GR_COLOR c)
++{
++    sh_fg = c;
++    GrSetGCForeground(gc, c);
++}
++
++static void
++sh_setbg(GR_GC_ID gc, GR_COLOR c)
++{
++    sh_bg = c;
++    GrSetGCBackground(gc, c);
++}
++
++static void
++sh_setmode(GR_GC_ID gc, int mode)
++{
++    sh_xor = (mode == GR_MODE_XOR);
++    GrSetGCMode(gc, mode);
++}
++
++static void
++sh_text(GR_WINDOW_ID w, GR_GC_ID gc, int x, int y, void *str, int n, int flags)
++{
++    unsigned char *s = str;
++    int     r = y / fonh, c = x / fonw, i;
++
++    GrText(w, gc, x, y, str, n, flags);
++    if (sh_xor)
++        return;
++    for (i = 0; i < n; i++)
++        sh_set(r, c + i, s[i], sh_fg, sh_bg);
++}
++
++/* cells a pixel rectangle covers (more than half of a cell counts) */
++static void
++sh_cells(int x, int y, int w, int h, int *c0, int *r0, int *c1, int *r1)
++{
++    *c0 = (x + fonw / 2) / fonw;
++    *r0 = (y + fonh / 2) / fonh;
++    *c1 = (x + w + fonw / 2) / fonw;
++    *r1 = (y + h + fonh / 2) / fonh;
++    if (*c0 < 0) *c0 = 0;
++    if (*r0 < 0) *r0 = 0;
++    if (*c1 > stdcol) *c1 = stdcol;
++    if (*r1 > stdrow) *r1 = stdrow;
++}
++
++static void
++sh_fill(GR_WINDOW_ID w, GR_GC_ID gc, int x, int y, int wd, int ht)
++{
++    int     c0, r0, c1, r1, r, c;
++
++    GrFillRect(w, gc, x, y, wd, ht);
++    if (sh_xor)
++        return;
++    sh_cells(x, y, wd, ht, &c0, &r0, &c1, &r1);
++    for (r = r0; r < r1; r++)
++        for (c = c0; c < c1; c++)
++            sh_set(r, c, ' ', sh_fg, sh_fg);
++}
++
++static void
++sh_copy(GR_WINDOW_ID d, GR_GC_ID gc, int x, int y, int wd, int ht,
++    GR_WINDOW_ID s, int sx, int sy, int op)
++{
++    int     c0, r0, c1, r1, dc, dr, r, n;
++
++    GrCopyArea(d, gc, x, y, wd, ht, s, sx, sy, op);
++    sh_cells(sx, sy, wd, ht, &c0, &r0, &c1, &r1);
++    dc = (x - sx) / fonw;
++    dr = (y - sy) / fonh;
++    /* keep source and destination inside the grid */
++    if (c0 + dc < 0) c0 = -dc;
++    if (c1 + dc > stdcol) c1 = stdcol - dc;
++    if (r0 + dr < 0) r0 = -dr;
++    if (r1 + dr > stdrow) r1 = stdrow - dr;
++    n = c1 - c0;
++    if (n <= 0 || r1 <= r0)
++        return;
++    if (dr <= 0) {
++        for (r = r0; r < r1; r++) {
++            memmove(&sh_ch[r + dr][c0 + dc], &sh_ch[r][c0], n);
++            memmove(&sh_at[r + dr][c0 + dc], &sh_at[r][c0], n);
++        }
++    } else {
++        for (r = r1 - 1; r >= r0; r--) {
++            memmove(&sh_ch[r + dr][c0 + dc], &sh_ch[r][c0], n);
++            memmove(&sh_at[r + dr][c0 + dc], &sh_at[r][c0], n);
++        }
++    }
++}
++
++static void
++sh_clear(GR_WINDOW_ID w, int exposures)
++{
++    int     r, c;
++
++    GrClearWindow(w, exposures);
++    for (r = 0; r < stdrow; r++)
++        for (c = 0; c < stdcol; c++)
++            sh_set(r, c, ' ', stdforeground, stdbackground);
++}
++
++/* paint the cells in an exposed rectangle from the copy */
++static void
++sh_expose(int x, int y, int w, int h)
++{
++    int     r0 = y / fonh, r1 = (y + h + fonh - 1) / fonh;
++    int     c0 = x / fonw, c1 = (x + w + fonw - 1) / fonw;
++    int     r, c, start;
++
++    if (r1 > stdrow) r1 = stdrow;
++    if (c1 > stdcol) c1 = stdcol;
++    for (r = r0; r < r1; r++) {
++        for (c = c0; c < c1; c = start) {
++            unsigned char at = sh_at[r][c];
++
++            for (start = c; start < c1 && sh_at[r][start] == at; start++)
++                continue;
++            GrSetGCForeground(gc1, sh_cols[at & 15]);
++            GrSetGCBackground(gc1, sh_cols[at >> 4]);
++            GrText(w1, gc1, c * fonw, r * fonh, &sh_ch[r][c], start - c, GR_TFTOP);
++        }
++    }
++    GrSetGCForeground(gc1, sh_fg);
++    GrSetGCBackground(gc1, sh_bg);
++}
++
++#define GrText(w, g, x, y, s, n, f)         sh_text(w, g, x, y, s, n, f)
++#define GrFillRect(w, g, x, y, wd, ht)      sh_fill(w, g, x, y, wd, ht)
++#define GrCopyArea(d, g, x, y, w, h, s, sx, sy, op) \
++                                            sh_copy(d, g, x, y, w, h, s, sx, sy, op)
++#define GrClearWindow(w, e)                 sh_clear(w, e)
++#define GrSetGCForeground(g, c)             sh_setfg(g, c)
++#define GrSetGCBackground(g, c)             sh_setbg(g, c)
++#define GrSetGCMode(g, m)                   sh_setmode(g, m)
++
+ /* ************************************************************************* */
+ 
+ void
+@@ -1245,6 +1423,10 @@ term(void)
+                 GrRegisterInput(termfd);
+                 gotexpose = GR_TRUE;
+             }
++            /* SX-ELKS: paint back what was under a closed window */
++            hide_cursor();
++            sh_expose(wevent.exposure.x, wevent.exposure.y,
++                      wevent.exposure.width, wevent.exposure.height);
+             break;
+ 
+         case GR_EVENT_TYPE_FDINPUT:
+@@ -1774,6 +1956,12 @@ main(int argc, char **argv)
+     GrSetWindowCursor(w1, c1);
+     GrSetGCForeground(gc1, stdforeground);
+     GrSetGCBackground(gc1, stdbackground);
++    {
++        int r, c;               /* SX-ELKS: the screen copy starts blank */
++        for (r = 0; r < stdrow; r++)
++            for (c = 0; c < stdcol; c++)
++                sh_set(r, c, ' ', stdforeground, stdbackground);
++    }
+     GrGetWindowInfo(w1, &wi);
+     GrGetGCInfo(gc1, &gi);
+ 

@@ -177,6 +177,13 @@ struct menu {
 	int open_sub;			/* item whose submenu is open, or -1 */
 };
 static struct menu menus[2];		/* 0 = Start menu, 1 = submenu */
+/*
+ * While the Start menu is open, an invisible input-only window covers the
+ * whole screen just under the menus, so a click anywhere outside them
+ * (another program's window too) closes the menu, as on Windows 95. The
+ * click is used up closing the menu.
+ */
+static GR_WINDOW_ID catcher;
 static int kbd_level;			/* menu the arrow keys move in */
 #define HOVER_MS	300
 static int hover_pending;		/* a submenu open/close is waiting */
@@ -896,6 +903,7 @@ static void raise_bar(void)
 	GR_WINDOW_INFO ri, wi;
 	GR_WINDOW_ID w;
 	int pos = 0, bar_pos = -1, m0_pos = -1, m1_pos = -1, first_other = -1;
+	int cat_pos = -1;
 
 	GrGetWindowInfo(GR_ROOT_WINDOW_ID, &ri);
 	for (w = ri.child; w; w = wi.sibling, pos++) {	/* top to bottom */
@@ -904,6 +912,8 @@ static void raise_bar(void)
 			m0_pos = pos;
 		else if (menus[1].wid && w == menus[1].wid)
 			m1_pos = pos;
+		else if (catcher && w == catcher)
+			cat_pos = pos;
 		else if (w == bar)
 			bar_pos = pos;
 		else if (wi.mapped && first_other < 0)
@@ -912,6 +922,12 @@ static void raise_bar(void)
 	if (bar_pos < 0 || (first_other >= 0 && first_other < bar_pos)) {
 		GrRaiseWindow(bar);
 		bar_pos = -1;			/* now above the menus too */
+	}
+	/* the click catcher goes over the bar, the menus over it */
+	if (catcher && (bar_pos < 0 || cat_pos > bar_pos ||
+	    (first_other >= 0 && cat_pos > first_other))) {
+		GrRaiseWindow(catcher);
+		bar_pos = -1;			/* treat as: menus must come up */
 	}
 	/* the menus go above the bar and all other windows, submenu on top */
 	if (menus[0].wid && (bar_pos < 0 || m0_pos > bar_pos ||
@@ -1210,6 +1226,10 @@ static void close_menu(int level)
 			kbd_level = 0;
 	} else {
 		kbd_level = 0;
+		if (catcher) {
+			GrDestroyWindow(catcher);
+			catcher = 0;
+		}
 		draw_start_button();
 	}
 }
@@ -1241,6 +1261,17 @@ static void open_menu(int level, const struct mitem *items, int n, int x, int y_
 			m->x = scr_w - m->w;
 		if (m->y + m->h > scr_h - BAR_H)
 			m->y = scr_h - BAR_H - m->h;
+	}
+	if (level == 0) {
+		GR_WM_PROPERTIES p;
+
+		catcher = GrNewInputWindow(GR_ROOT_WINDOW_ID, 0, 0, scr_w, scr_h);
+		p.flags = GR_WM_FLAGS_PROPS;	/* no frame from the WM */
+		p.props = GR_WM_PROPS_NODECORATE;
+		GrSetWMProperties(catcher, &p);
+		GrSelectEvents(catcher, GR_EVENT_MASK_BUTTON_DOWN);
+		GrMapWindow(catcher);
+		GrRaiseWindow(catcher);
 	}
 	m->wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "menu", GR_ROOT_WINDOW_ID,
 		m->x, m->y, m->w, m->h, C_FACE);
@@ -1803,7 +1834,8 @@ static void bar_button(GR_EVENT_BUTTON *e)
 
 static int is_ours(GR_WINDOW_ID w)
 {
-	return w == desk || w == bar || w == menus[0].wid || w == menus[1].wid;
+	return w == desk || w == bar || w == menus[0].wid || w == menus[1].wid ||
+		(catcher && w == catcher);
 }
 
 static void handle(GR_EVENT *ev)
@@ -1827,7 +1859,10 @@ static void handle(GR_EVENT *ev)
 		break;
 
 	case GR_EVENT_TYPE_BUTTON_DOWN:
-		if (ev->button.wid == desk)
+		if (catcher && ev->button.wid == catcher) {
+			/* a click outside the menus; on the Start button too */
+			close_menu(0);
+		} else if (ev->button.wid == desk)
 			desk_button(&ev->button);
 		else if (ev->button.wid == bar)
 			bar_button(&ev->button);
