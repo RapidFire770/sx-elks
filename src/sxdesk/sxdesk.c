@@ -178,6 +178,10 @@ struct menu {
 };
 static struct menu menus[2];		/* 0 = Start menu, 1 = submenu */
 static int kbd_level;			/* menu the arrow keys move in */
+#define HOVER_MS	300
+static int hover_pending;		/* a submenu open/close is waiting */
+static int hover_item;			/* item to open, or -1 to close */
+static unsigned long hover_due;
 
 static int desk_sel = -1;		/* selected desktop icon */
 static int last_click_icon = -1;
@@ -882,13 +886,42 @@ static void draw_tasks(void)
 	}
 }
 
-/* keep the taskbar, and the Start menu if open, above other windows */
+/*
+ * keep the taskbar, and the Start menu if open, above other windows.
+ * Only restack what is out of place: raising the bar over an open menu
+ * and the menu back over it made the whole menu repaint each time.
+ */
 static void raise_bar(void)
 {
-	GrRaiseWindow(bar);
-	if (menus[0].wid)
+	GR_WINDOW_INFO ri, wi;
+	GR_WINDOW_ID w;
+	int pos = 0, bar_pos = -1, m0_pos = -1, m1_pos = -1, first_other = -1;
+
+	GrGetWindowInfo(GR_ROOT_WINDOW_ID, &ri);
+	for (w = ri.child; w; w = wi.sibling, pos++) {	/* top to bottom */
+		GrGetWindowInfo(w, &wi);
+		if (menus[0].wid && w == menus[0].wid)
+			m0_pos = pos;
+		else if (menus[1].wid && w == menus[1].wid)
+			m1_pos = pos;
+		else if (w == bar)
+			bar_pos = pos;
+		else if (wi.mapped && first_other < 0)
+			first_other = pos;
+	}
+	if (bar_pos < 0 || (first_other >= 0 && first_other < bar_pos)) {
+		GrRaiseWindow(bar);
+		bar_pos = -1;			/* now above the menus too */
+	}
+	/* the menus go above the bar and all other windows, submenu on top */
+	if (menus[0].wid && (bar_pos < 0 || m0_pos > bar_pos ||
+	    (first_other >= 0 && m0_pos > first_other))) {
 		GrRaiseWindow(menus[0].wid);
-	if (menus[1].wid)
+		m0_pos = -2;			/* now the top window */
+	}
+	if (menus[1].wid && (bar_pos < 0 || m1_pos > bar_pos ||
+	    (first_other >= 0 && m1_pos > first_other) ||
+	    (menus[0].wid && m1_pos > m0_pos)))
 		GrRaiseWindow(menus[1].wid);
 }
 
@@ -1133,27 +1166,39 @@ static void draw_item(struct menu *m, int i)
 	}
 }
 
-static void draw_menu(struct menu *m)
+/*
+ * repaint the part of a menu in the exposed rectangle: a submenu closing
+ * over the Start menu, for example, uncovers only a 3-pixel strip of it
+ */
+static void draw_menu_area(struct menu *m, int ex, int ey, int ew, int eh)
 {
 	int i;
 
-	raised(m->wid, 0, 0, m->w, m->h);
-	if (m->banner) {
+	if (ex < 3 || ey < 3 || ex + ew > m->w - 3 || ey + eh > m->h - 3)
+		raised(m->wid, 0, 0, m->w, m->h);	/* frame uncovered */
+	if (m->banner && ex < 3 + BANNER_W) {
 		fill(m->wid, C_DKGRAY, 3, 3, BANNER_W, m->h - 6);
 		GrSetGCForeground(gcb, C_WHITE);
 		GrBitmap(m->wid, gcb, 3 + (BANNER_W - 16) / 2 + 1, m->h - 3 - BANNER_H - 4,
 			16, BANNER_H, (GR_BITMAP *)banner_bits);
 	}
-	for (i = 0; i < m->n; i++)
-		draw_item(m, i);
+	if (ex + ew <= 3 + (m->banner ? BANNER_W : 0) || ex >= m->w - 3)
+		return;				/* items not uncovered */
+	for (i = 0; i < m->n; i++) {
+		int y = item_top(m, i);
+		if (y < ey + eh && y + item_height(m, i) > ey)
+			draw_item(m, i);
+	}
 }
 
 static void close_menu(int level)
 {
 	struct menu *m = &menus[level];
 
-	if (level == 0)
+	if (level == 0) {
 		close_menu(1);
+		hover_pending = 0;
+	}
 	if (!m->wid)
 		return;
 	GrDestroyWindow(m->wid);
@@ -1215,6 +1260,7 @@ static void open_submenu(int i)
 	struct menu *m = &menus[0];
 	int s = m->items[i].sub;
 
+	hover_pending = 0;
 	if (m->open_sub == i && menus[1].wid)
 		return;
 	open_menu(1, submenus[s].items, submenus[s].n,
@@ -1257,6 +1303,34 @@ static int menu_level(GR_WINDOW_ID wid)
 	return -1;
 }
 
+/*
+ * Submenus open and close after the pointer rests on an item for a moment,
+ * as on Windows 95. Opening them at once made every pass of the pointer over
+ * Programs/Settings/Help pop a submenu up and down, and each close had the
+ * windows under it repaint.
+ */
+
+static unsigned long now_ms(void)
+{
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	return tv.tv_sec * 1000UL + tv.tv_usec / 1000;
+}
+
+static void hover_run(void)
+{
+	if (!hover_pending || (long)(now_ms() - hover_due) < 0)
+		return;
+	hover_pending = 0;
+	if (!menus[0].wid)
+		return;
+	if (hover_item >= 0)
+		open_submenu(hover_item);
+	else
+		close_menu(1);
+}
+
 static void menu_motion(int level, int x, int y)
 {
 	int i = menu_hit(&menus[level], x, y);
@@ -1264,13 +1338,29 @@ static void menu_motion(int level, int x, int y)
 	if (i < 0)
 		return;
 	kbd_level = level;
-	menu_select(level, i);
-	if (level == 0) {
-		if (menus[0].items[i].act == A_SUB)
-			open_submenu(i);
-		else
-			close_menu(1);
+	if (level == 1) {
+		hover_pending = 0;	/* reached the submenu: keep it */
+		menu_select(1, i);
+		return;
 	}
+	if (i == menus[0].sel)		/* same item: nothing changes */
+		return;
+	menu_select(0, i);
+	if (menus[0].items[i].act == A_SUB) {
+		if (menus[0].open_sub == i && menus[1].wid) {
+			hover_pending = 0;
+			return;
+		}
+		hover_item = i;
+	} else {
+		if (!menus[1].wid) {
+			hover_pending = 0;
+			return;
+		}
+		hover_item = -1;
+	}
+	hover_pending = 1;
+	hover_due = now_ms() + HOVER_MS;
 }
 
 static void menu_step(struct menu *m, int dir)
@@ -1732,7 +1822,8 @@ static void handle(GR_EVENT *ev)
 		else if (rdlg && ev->exposure.wid == rdlg)
 			draw_run();
 		else if ((level = menu_level(ev->exposure.wid)) >= 0)
-			draw_menu(&menus[level]);
+			draw_menu_area(&menus[level], ev->exposure.x, ev->exposure.y,
+				ev->exposure.width, ev->exposure.height);
 		break;
 
 	case GR_EVENT_TYPE_BUTTON_DOWN:
@@ -1844,11 +1935,12 @@ int main(int argc, char **argv)
 	for (;;) {
 		time_t now;
 
-		GrGetNextEventTimeout(&ev, 500L);
+		GrGetNextEventTimeout(&ev, hover_pending ? 50L : 500L);
 		if (ev.type != GR_EVENT_TYPE_TIMEOUT && ev.type != GR_EVENT_TYPE_NONE)
 			handle(&ev);
-		else
+		else if (!hover_pending)
 			update_tasks(0);	/* focus or minimize changed? */
+		hover_run();
 
 		now = time(NULL);
 		if (now >= next_mem) {
