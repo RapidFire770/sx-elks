@@ -777,6 +777,8 @@ static int task_button_w(void)
 }
 
 /* find the windows the WM framed; returns 1 if the list changed */
+static void raise_bar(void);
+
 static int scan_tasks(void)
 {
 	struct task nt[MAXTASKS];
@@ -785,10 +787,18 @@ static int scan_tasks(void)
 	GR_WINDOW_INFO ri, ci, cl;
 	GR_WINDOW_ID w;
 	int n = 0, k, i, changed = 0;
+	int seen_bar = 0, bar_covered = 0;
 
 	GrGetWindowInfo(GR_ROOT_WINDOW_ID, &ri);
 	for (w = ri.child; w && n < MAXTASKS; w = ci.sibling) {
 		GrGetWindowInfo(w, &ci);
+		/* top to bottom: a window above the taskbar that reaches it
+		 * (moved, maximized or restored there) covers it */
+		if (w == bar)
+			seen_bar = 1;
+		else if (!seen_bar && !is_ours(w) && ci.mapped &&
+		    ci.y + ci.height > scr_h - BAR_H)
+			bar_covered = 1;
 		if (is_ours(w) || !ci.child)
 			continue;
 		GrGetWindowInfo(ci.child, &cl);
@@ -847,6 +857,8 @@ static int scan_tasks(void)
 		memcpy(tasks, nt, k * sizeof(nt[0]));
 		ntasks = k;
 	}
+	if (bar_covered)
+		raise_bar();
 	return changed;
 }
 
