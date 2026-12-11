@@ -1,0 +1,38 @@
+SX-ELKS: the PM image sat ~23 s at "ELKS Setup ... d09AA" on the Book386
+(the real-mode image does not). Until the console starts, the PM kernel's
+printk writes to COM1 by polling the UART (putc_ser in lib/pmode.S), as it
+can't call the BIOS. The Book386 BIOS doesn't program COM1's baud rate, so
+the UART sends at its slowest rate, seconds per character. Set COM1 to
+9600 8N1 at the start of pm_early_init; serial_init sets the configured
+rate later. QEMU's UART ignores the baud rate, so it never showed this.
+
+diff --git a/elks/arch/i86/mm/pmode.c b/elks/arch/i86/mm/pmode.c
+--- a/elks/arch/i86/mm/pmode.c
++++ b/elks/arch/i86/mm/pmode.c
+@@ -14,6 +14,7 @@
+ #include <arch/seg286.h>
+ #include <arch/system.h>
+ #include <arch/irq.h>
++#include <arch/io.h>
+ 
+ /* Disallow certain configurations for protected mode builds */
+ #if defined(CONFIG_BLK_DEV_BFD) || defined(CONFIG_BLK_DEV_BHD)
+@@ -168,6 +169,18 @@
+     addr_t   data_base  = (addr_t)kernel_ds << 4;
+     struct dtr gdtr, idtr;
+ 
++    /* SX-ELKS: printk writes to COM1 by polling (putc_ser) until the console
++     * starts. If the BIOS never set COM1's baud rate (the Book386's AMIBIOS
++     * leaves it for software), the UART sends at its slowest rate, a few
++     * seconds per character, and boot sat at "ELKS Setup" for ~23 s.
++     * Set 9600 8N1 first; the serial driver sets the real rate later. */
++    if (inb(0x3FD) != 0xFF) {               /* COM1 present */
++        outb(0x83, 0x3FB);                  /* LCR: DLAB on, 8N1 */
++        outb(12, 0x3F8);                    /* divisor 12 = 9600 baud */
++        outb(0, 0x3F9);
++        outb(0x03, 0x3FB);                  /* DLAB off, 8N1 */
++    }
++
+     /* enable A20 while still in real mode (calls BIOS) */
+     if (!enable_a20_gate())
+         printk("A20 fail ");
