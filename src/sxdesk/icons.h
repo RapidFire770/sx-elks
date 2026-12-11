@@ -521,6 +521,42 @@ static const char ic_run16[] =
 	".kk............."
 	"................";
 
+static const char ic_desktop16[] =
+	"kkkkkkkkkkkkkkkk"
+	"kwwwwwwwwwwwwwlk"
+	"kwlllllllllllllk"
+	"kwlddddddddddllk"
+	"kwldtttttyyytllk"
+	"kwldtttttyyytllk"
+	"kwldttggtttttllk"
+	"kwldgggggggggllk"
+	"kwldgggggggggllk"
+	"kwldgggggggggllk"
+	"kwlllllllllllllk"
+	"kllllllllllllllk"
+	"kkkkkkkkkkkkkkkk"
+	".....kllllk....."
+	"..kkkkkkkkkkkk.."
+	"..kkkkkkkkkkkk..";
+
+static const char ic_colors16[] =
+	"................"
+	"................"
+	".....kkkkkk....."
+	"...kkllllllkk..."
+	"..klllyyllGGlk.."
+	".klRRlyyllGGllk."
+	"kllRRllllllllllk"
+	"kllllllllllllllk"
+	"kllllllllllllllk"
+	"kllBBlllllkklllk"
+	"kllBBlMMlk..kllk"
+	".kllllMMlk..klk."
+	"..klllllllkklk.."
+	"...kkllllllkk..."
+	".....kkkkkk....."
+	"................";
+
 /* Start menu banner, 16 pixels wide, text reads bottom to top */
 #define BANNER_H 73
 static const unsigned short banner_bits[BANNER_H] = {

@@ -1,0 +1,180 @@
+SX-ELKS: GrSetSysColor, so the Settings program can change the colour scheme
+- New request GrSetSysColor(index, color) (number 126) changes an entry
+  of the server's system colour table (nxSysColors, no longer const).
+  The window manager reads the table each time it paints a frame, so
+  frames painted after the call use the new colour. sxdesk sets the
+  saved scheme at start; sxset (Settings) sets it and repaints frames.
+
+diff --git a/src/include/nano-X.h b/src/include/nano-X.h
+index 7082d33..ef8b8ce 100644
+--- a/src/include/nano-X.h
++++ b/src/include/nano-X.h
+@@ -760,6 +760,7 @@ void		GrClose(void);
+ void		GrDelay(GR_TIMEOUT msecs);
+ void		GrGetScreenInfo(GR_SCREEN_INFO *sip);
+ GR_COLOR	GrGetSysColor(int index);
++void		GrSetSysColor(int index, GR_COLOR color);
+ GR_WINDOW_ID	GrNewWindow(GR_WINDOW_ID parent, GR_COORD x, GR_COORD y,
+ 				GR_SIZE width, GR_SIZE height, GR_SIZE bordersize,
+ 				GR_COLOR background, GR_COLOR bordercolor);
+diff --git a/src/include/nanowm.h b/src/include/nanowm.h
+index 4d0b5c9..ba0ecc2 100644
+--- a/src/include/nanowm.h
++++ b/src/include/nanowm.h
+@@ -82,7 +82,7 @@
+ #endif
+ 
+ /* GrGetSystemColor color scheme definitions*/
+-extern const GR_COLOR nxSysColors[MAXSYSCOLORS];
++extern GR_COLOR nxSysColors[MAXSYSCOLORS];
+ 
+ /* The different window types which can be used in windowlist->type */
+ enum {
+diff --git a/src/nanox/client.c b/src/nanox/client.c
+index 98cecb4..b8f3e03 100644
+--- a/src/nanox/client.c
++++ b/src/nanox/client.c
+@@ -591,6 +591,27 @@ GrGetSysColor(int index)
+ 	return color;
+ }
+ 
++/**
++ * Changes a colour in the server's system colour table. Windows
++ * drawn after the call use the new colour (SX-ELKS themes).
++ *
++ * @param index An index into the server's colour look up table.
++ * @param color The new colour.
++ *
++ * @ingroup nanox_color
++ */
++void
++GrSetSysColor(int index, GR_COLOR color)
++{
++	nxSetSysColorReq *req;
++
++	LOCK(&nxGlobalLock);
++	req = AllocReq(SetSysColor);
++	req->index = index;
++	req->color = color;
++	UNLOCK(&nxGlobalLock);
++}
++
+ /**
+  * Gets information about a font.
+  *
+diff --git a/src/nanox/nxdraw.c b/src/nanox/nxdraw.c
+index 2581aa8..026bc1a 100644
+--- a/src/nanox/nxdraw.c
++++ b/src/nanox/nxdraw.c
+@@ -17,7 +17,7 @@
+  * SX-ELKS: Windows 95 colors. Only the 16 EGA colors are used, so
+  * the 16 color VGA driver shows them as they are, without dithering.
+  */
+-const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
++GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ 	/* desktop background*/
+ 	GR_RGB(  0, 128, 128),  /* GR_COLOR_DESKTOP             */
+ 
+@@ -59,7 +59,7 @@ const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ #endif
+ 
+ #if SCHEME_NUKLEAR
+-const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
++GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ 	/* desktop background*/
+ 	GR_RGB(  0, 128, 128),  /* GR_COLOR_DESKTOP             */
+ 
+@@ -101,7 +101,7 @@ const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ #endif
+ 
+ #if SCHEME_NUK16
+-const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
++GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ 	/* desktop background*/
+ 	//GR_RGB(  0, 127, 127),  /* GR_COLOR_DESKTOP             */
+ 	GR_RGB(128, 128, 128),  /* GR_COLOR_DESKTOP             */
+@@ -144,7 +144,7 @@ const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ #endif
+ 
+ #ifdef SCHEME_TAN
+-const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
++GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ 	/* desktop background*/
+ 	GR_RGB(  0, 128, 128),  /* GR_COLOR_DESKTOP             */
+ 
+@@ -186,7 +186,7 @@ const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ #endif
+ 
+ #ifdef SCHEME_WINSTD
+-const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
++GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ 	/* desktop background*/
+ 	GR_RGB(  0, 128, 128),  /* GR_COLOR_DESKTOP             */
+ 
+diff --git a/src/nanox/nxproto.h b/src/nanox/nxproto.h
+index 3cc7679..ff36993 100644
+--- a/src/nanox/nxproto.h
++++ b/src/nanox/nxproto.h
+@@ -1397,4 +1397,13 @@ typedef struct {
+ 	IDTYPE	imageid;
+ } nxDrawImagePartToFitReq;
+ 
+-#define GrTotalNumCalls         126
++#define GrNumSetSysColor        126
++typedef struct {
++	BYTE8	reqType;
++	BYTE8	hilength;
++	UINT16	length;
++	UINT32	color;
++	UINT16	index;
++} nxSetSysColorReq;
++
++#define GrTotalNumCalls         127
+diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
+index a05d447..ac30d37 100644
+--- a/src/nanox/srvfunc.c
++++ b/src/nanox/srvfunc.c
+@@ -3604,6 +3604,16 @@ GrGetSysColor(int index)
+ 	return color;
+ }
+ 
++/* Change a system-defined color (SX-ELKS desktop themes)*/
++void
++GrSetSysColor(int index, GR_COLOR color)
++{
++	SERVER_LOCK();
++	if(index >= 0 && index < MAXSYSCOLORS)
++		nxSysColors[index] = color;
++	SERVER_UNLOCK();
++}
++
+ void
+ GrSetScreenSaverTimeout(GR_TIMEOUT timeout)
+ {
+diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
+index c58b6c6..9425f1f 100644
+--- a/src/nanox/srvnet.c
++++ b/src/nanox/srvnet.c
+@@ -88,6 +88,14 @@ GrGetSysColorWrapper(void *r)
+ 	GsWrite(current_fd, &color, sizeof(color));
+ }
+ 
++static void
++GrSetSysColorWrapper(void *r)
++{
++	nxSetSysColorReq *req = r;
++
++	GrSetSysColor(req->index, req->color);
++}
++
+ static void
+ GrNewWindowWrapper(void *r)
+ {
+@@ -1801,6 +1809,7 @@ static const struct GrFunction GrFunctions[] = {
+ 	/* 123 */ {GrCreateFontFromBufferWrapper, "GrCreateFontFromBuffer"},
+ 	/* 124 */ {GrCopyFontWrapper, "GrCopyFont"},
+ 	/* 125 */ {GrDrawImagePartToFitWrapper, "GrDrawImagePartToFit"},
++	/* 126 */ {GrSetSysColorWrapper, "GrSetSysColor"},
+ };
+ 
+ void

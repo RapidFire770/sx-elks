@@ -418,6 +418,27 @@ def mouse16():
     return i
 
 
+def desktop16():
+    i = monitor16('t')
+    i.fill('y', 9, 4, 11, 5)            # a little sun on the wallpaper
+    i.fill('g', 4, 7, 12, 9)            # and hills
+    i.px('g', 6, 6)
+    i.px('g', 7, 6)
+    return i
+
+
+def colors16():
+    i = Icon(16)
+    i.oval('l', 0, 2, 15, 14, outline='k')   # painter's palette
+    i.oval('.', 9, 9, 12, 12, outline='k')   # thumb hole
+    i.fill('R', 3, 5, 4, 6)
+    i.fill('y', 6, 4, 7, 5)
+    i.fill('G', 10, 4, 11, 5)
+    i.fill('B', 3, 9, 4, 10)
+    i.fill('M', 6, 10, 7, 11)
+    return i
+
+
 ICONS = [
     ('terminal32', terminal32), ('editor32', editor32), ('calc32', calc32),
     ('image32', image32), ('mine32', mine32), ('computer32', computer32),
@@ -428,6 +449,7 @@ ICONS = [
     ('image16', image16), ('world16', world16), ('mine16', mine16),
     ('tetris16', tetris16), ('mouse16', mouse16),
     ('app16', app16), ('run16', run16),
+    ('desktop16', desktop16), ('colors16', colors16),
 ]
 
 

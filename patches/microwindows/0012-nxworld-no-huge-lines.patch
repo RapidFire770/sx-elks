@@ -1,0 +1,102 @@
+SX-ELKS: World Map can't freeze the desktop with huge lines
+- nxworld.c: points far outside the view are pulled in to one view width
+  from its centre before they are turned into pixels, and the zoom is
+  limited to 200x. Zoomed in, the long arithmetic overflowed and lines
+  to far away points got coordinates thousands of pixels away. The
+  server draws slanted lines a pixel at a time, checking each pixel
+  against the clip region (more rectangles with windows over the map),
+  so one such line could hold up the whole desktop on a 386SX.
+
+diff --git a/src/demos/nanox/nxworld.c b/src/demos/nanox/nxworld.c
+index 944cb4e..1d6b000 100644
+--- a/src/demos/nanox/nxworld.c
++++ b/src/demos/nanox/nxworld.c
+@@ -43,6 +43,7 @@ typedef	long	FLOAT;
+ #define WSPAN	(QSPAN*4)	/* around equator (360 degrees) */
+ 
+ #define	ABS(n)	(((n) < 0) ? -(n) : (n))
++#define	MAXZOOM	200		/* SX-ELKS: largest zoom (fixed point overflow) */
+ 
+ 
+ /*
+@@ -641,6 +642,9 @@ degtomin(char *s)
+ static void
+ setzoom(FLOAT newzoom)
+ {
++	/* SX-ELKS: the fixed point numbers overflow past this */
++	if (newzoom > ITOF(MAXZOOM))
++		newzoom = ITOF(MAXZOOM);
+ 	zoom = newzoom;
+ 
+ 	Y_Scale = FIDIV(FIMUL(zoom, mapheight * 3), 180 * 4);
+@@ -653,6 +657,39 @@ setzoom(FLOAT newzoom)
+ 	seg_state = 0;			/* a new view: work the lines out again */
+ }
+ 
++/*
++ * SX-ELKS: a map position to a window pixel. Positions far outside the
++ * view are pulled in to one view width from its centre first. Without
++ * that, zoomed in, the long arithmetic overflowed and lines to far away
++ * points went to coordinates thousands of pixels away; the server draws
++ * such lines a pixel at a time, checking each against the clip region,
++ * which froze the whole desktop for minutes on a 386SX (more so with
++ * windows over the map, as the clip region then has more rectangles).
++ */
++static GR_COORD
++tox(FLOAT x)
++{
++	FLOAT	lim = longradius * 2;
++
++	if (x > lim)
++		x = lim;
++	else if (x < -lim)
++		x = -lim;
++	return mapxorig + FTOI(FFMUL(x, X_Scale)) / 60;
++}
++
++static GR_COORD
++toy(FLOAT y)
++{
++	FLOAT	lim = latradius * 2;
++
++	if (y > lim)
++		y = lim;
++	else if (y < -lim)
++		y = -lim;
++	return mapyorig - FTOI(FFMUL(y, Y_Scale)) / 60;
++}
++
+ /* draw the kept lines; returns 1 if stopped by an exposure */
+ static int
+ replay(void)
+@@ -764,15 +801,13 @@ load(char *fn)
+ 				}
+ 
+ 				/* in to out */
+-				xold = mapxorig + FTOI(FFMUL(LonPrv, X_Scale)) / 60;
+-				yold = mapyorig - FTOI(FFMUL(LatPrv, Y_Scale)) / 60;
++				xold = tox(LonPrv);
++				yold = toy(LatPrv);
+ 			} else {			/* out to in */
+ 				is_out = 0;
+ 				if (was_out) {
+-					xold = mapxorig +
+-						FTOI(FFMUL(LonPrv, X_Scale)) / 60;
+-					yold = mapyorig -
+-						FTOI(FFMUL(LatPrv, Y_Scale)) / 60;
++					xold = tox(LonPrv);
++					yold = toy(LatPrv);
+ 				}
+ 				/* in to in */
+ 			}
+@@ -780,8 +815,8 @@ load(char *fn)
+ 			LatPrv = y;
+ 
+ 			/* scale points w/in area to interlace screen */
+-			xnew = mapxorig + FTOI(FFMUL(x, X_Scale)) / 60;
+-			ynew = mapyorig - FTOI(FFMUL(y, Y_Scale)) / 60;
++			xnew = tox(x);
++			ynew = toy(y);
+ 
+ 			/* if new segment, move to place */
+ 			if (newseg || ABS(oldlong - pp->Lon) > 180*60) {

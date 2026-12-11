@@ -16,6 +16,7 @@
  *   sub    a submenu of the Start menu
  *   dlg    the Shut Down dialog
  *   rdlg   the Run box
+ *   cal    the calendar, opened by a click on the clock
  *
  * The taskbar has a button for each window the WM framed (found by
  * walking the root's children); clicking it brings the window to the
@@ -42,6 +43,7 @@
 #endif
 
 #include "icons.h"
+#include "sxconf.h"
 
 #ifndef BINDIR
 #define BINDIR		"/bin/"		/* where the programs are */
@@ -78,15 +80,15 @@
 
 /* ---------- actions ---------- */
 
-enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_MOUSE,
-	A_RUNBOX, A_LOOK, A_WALL };
+enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_RUNBOX,
+	A_SETTINGS, A_CALENDAR };
 
 struct mitem {
 	const char *label;
 	const char *icon;	/* 16x16 art, or NULL */
 	char act;
 	char sub;		/* submenu number for A_SUB */
-	const char *arg;	/* program, or setmouse argument */
+	const char *arg;	/* program, or Settings page */
 };
 
 static const struct mitem programs_menu[] = {
@@ -101,18 +103,19 @@ static const struct mitem programs_menu[] = {
 	{ "Tetris",       ic_tetris16,   A_RUN,   0, "nxtetris" },
 };
 
-/* items without an icon show a check mark when they are the current choice */
+/* each opens the Settings program (sxset) at one of its pages */
 static const struct mitem settings_menu[] = {
-	{ "Mouse: Touchpad + PS/2",   ic_mouse16, A_MOUSE, 0, "both" },
-	{ "Mouse: Touchpad only",     ic_mouse16, A_MOUSE, 0, "touchpad" },
-	{ "Mouse: PS/2 only",         ic_mouse16, A_MOUSE, 0, "ps2" },
-	{ NULL,                       NULL,       A_SEP,   0, NULL },
-	{ "Terminal: Black on white", NULL,       A_LOOK,  0, "white" },
-	{ "Terminal: White on black", NULL,       A_LOOK,  0, "black" },
-	{ "Terminal: Green on black", NULL,       A_LOOK,  0, "green" },
-	{ NULL,                       NULL,       A_SEP,   0, NULL },
-	{ "Wallpaper: Earth",         NULL,       A_WALL,  0, "earth" },
-	{ "Wallpaper: None",          NULL,       A_WALL,  0, "none" },
+	{ "Desktop",   ic_desktop16,  A_SETTINGS, 0, "desktop" },
+	{ "Colors",    ic_colors16,   A_SETTINGS, 0, "colors" },
+	{ "Terminal",  ic_terminal16, A_SETTINGS, 0, "terminal" },
+	{ "Mouse",     ic_mouse16,    A_SETTINGS, 0, "mouse" },
+	{ "Date & Time", ic_clock16,  A_SETTINGS, 0, "datetime" },
+};
+
+/* right-click on the clock */
+static const struct mitem clock_menu[] = {
+	{ "Calendar",          ic_clock16,    A_CALENDAR, 0, NULL },
+	{ "Adjust Date/Time",  ic_settings16, A_SETTINGS, 0, "datetime" },
 };
 
 static const struct mitem start_menu[] = {
@@ -155,6 +158,9 @@ static const char help_text[] =
 	"\n"
 	"Double-click a desktop icon to open it.\n"
 	"Start > Programs lists every program.\n"
+	"Start > Settings changes the wallpaper,\n"
+	"colours, Terminal look, mouse and time.\n"
+	"Click the clock for a calendar.\n"
 	"Ctrl+A closes the desktop at any time.\n"
 	"Start > Shut Down... to turn off safely.\n"
 	"\n"
@@ -162,7 +168,7 @@ static const char help_text[] =
 
 /* ---------- state ---------- */
 
-static GR_WINDOW_ID desk, bar, dlg, rdlg;
+static GR_WINDOW_ID desk, bar, dlg, rdlg, cal;
 static GR_GC_ID gc, gcb;		/* gc: text etc, gcb: bitmaps */
 static int scr_w, scr_h;
 
@@ -343,15 +349,6 @@ static void open_image_viewer(void)
 	       "*) exec " BINDIR "nxjpeg \"$f\" ;; esac");
 }
 
-static void set_mouse(const char *how)
-{
-	static char cmd[160];
-
-	snprintf(cmd, sizeof(cmd),
-		BINDIR "setmouse %s >/dev/null && exec " BINDIR "nxmsg -ta 0 Mouse "
-		"'Saved. The new mouse setting is used\nfrom the next restart.'", how);
-	run_sh(cmd);
-}
 
 /* ---------- drawing helpers ---------- */
 
@@ -458,72 +455,62 @@ static int in_rect(int x, int y, int rx, int ry, int rw, int rh)
 
 /* ---------- settings ---------- */
 
-#define LOOK_FILE	"/etc/nxterm.look"	/* read by nxterm too */
-#define WALL_FILE	"/etc/sxdesk.wall"
-#define WALL_DIR	"/lib/sxdesk/"
-
-static char term_look[8] = "white";
+/* the files are described in sxconf.h; the Settings program writes them */
 static char wall_name[12] = "earth";
+static int desk_color = -1;		/* 0-15, or -1: the wallpaper's own */
+static GR_COLOR hl_col = C_NAVY;	/* selected menu item, from the theme */
+static volatile int reload_wanted;	/* SIGUSR1 from the Settings program */
 
-/* first word of a small file into buf, if there is one */
-static void load_word(const char *path, char *buf, int size)
+static void load_settings(void)
 {
-	char tmp[16];
-	int fd = open(path, O_RDONLY), n, i;
+	char word[12];
+	int t;
 
-	if (fd < 0)
-		return;
-	n = read(fd, tmp, sizeof(tmp) - 1);
-	close(fd);
-	if (n <= 0)
-		return;
-	tmp[n] = '\0';
-	for (i = 0; i < size - 1 && tmp[i] > ' '; i++)
-		buf[i] = tmp[i];
-	if (i)
-		buf[i] = '\0';
-}
+	strcpy(wall_name, "earth");
+	load_word(WALL_FILE, wall_name, sizeof(wall_name));
+	strcpy(word, "auto");
+	load_word(COLOR_FILE, word, sizeof(word));
+	desk_color = parse_color(word);
+	strcpy(word, "standard");
+	load_word(THEME_FILE, word, sizeof(word));
+	t = find_theme(word);
+	hl_col = themes[t].active;
+	set_theme_colors(t);
 
-static void save_word(const char *path, const char *word)
-{
-	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-
-	if (fd < 0)
-		return;
-	write(fd, word, strlen(word));
-	write(fd, "\n", 1);
-	close(fd);
-	sync();
+	/* the time zone, which Settings may have changed in /bootopts */
+	{
+		static char tz[24];
+		load_tz(word, sizeof(word));
+		if (word[0]) {
+			snprintf(tz, sizeof(tz), "TZ=%s", word);
+			putenv(tz);
+			tzset();
+		}
+	}
 }
 
 /* ---------- wallpaper ---------- */
 
 /*
- * A wallpaper is a .sxw file in WALL_DIR, made by mkwall.py: "SXW1",
- * width and height (16 bit little endian), background colour, flags,
- * then rows of 4 bit pixels, two per byte, left pixel in the high
+ * A wallpaper is a .sxw file in WALL_DIR, made by mkwall.py or mkart.py:
+ * "SXW1", width and height (16 bit little endian), background colour,
+ * flags, then rows of 4 bit pixels, two per byte, left pixel in the high
  * nibble, as EGA colour numbers. The desktop is painted in the
  * background colour, and pixels of that colour are not drawn. It is drawn
- * centred, straight from the file a strip at a time, and only where the
+ * centred (each pixel 2x2 with the WALL_DOUBLE flag, for a full screen
+ * picture), straight from the file a strip at a time, and only where the
  * desktop is exposed, so it costs little memory.
  */
 #define WALL_STRIP	8
 #define WALL_MAXW	320
 #define WALL_WORDS	(WALL_MAXW / 16)
 #define WALL_STARS	1		/* flag: sprinkle stars round it */
+#define WALL_DOUBLE	2		/* flag: draw each pixel 2x2 */
 #define NSTARS		90
-
-static const GR_COLOR ega_cols[16] = {
-	GR_RGB(0, 0, 0),       GR_RGB(0, 0, 128),     GR_RGB(0, 128, 0),
-	GR_RGB(0, 128, 128),   GR_RGB(128, 0, 0),     GR_RGB(128, 0, 128),
-	GR_RGB(128, 64, 0),    GR_RGB(192, 192, 192), GR_RGB(128, 128, 128),
-	GR_RGB(0, 0, 255),     GR_RGB(0, 255, 0),     GR_RGB(0, 255, 255),
-	GR_RGB(255, 0, 0),     GR_RGB(255, 0, 255),   GR_RGB(255, 255, 0),
-	GR_RGB(255, 255, 255),
-};
 
 static int wall_fd = -1;
 static int wall_w, wall_h, wall_x, wall_y, wall_bg = 3, wall_flags;
+static int wall_fw, wall_sc = 1;	/* width in the file, 1 or 2 times */
 static GR_COLOR desk_col = C_TEAL;
 
 static void open_wallpaper(void)
@@ -543,10 +530,12 @@ static void open_wallpaper(void)
 	if (wall_fd >= 0) {
 		if (read(wall_fd, hdr, 10) == 10 && !memcmp(hdr, "SXW1", 4) &&
 		    (hdr[4] | (hdr[5] << 8)) <= WALL_MAXW) {
-			wall_w = hdr[4] | (hdr[5] << 8);
-			wall_h = hdr[6] | (hdr[7] << 8);
+			wall_fw = hdr[4] | (hdr[5] << 8);
 			wall_bg = hdr[8] & 15;
 			wall_flags = hdr[9];
+			wall_sc = (wall_flags & WALL_DOUBLE) ? 2 : 1;
+			wall_w = wall_fw * wall_sc;
+			wall_h = (hdr[6] | (hdr[7] << 8)) * wall_sc;
 			wall_x = (scr_w - wall_w) / 2;
 			wall_y = (scr_h - BAR_H - wall_h) / 2;
 		} else {
@@ -554,7 +543,7 @@ static void open_wallpaper(void)
 			wall_fd = -1;
 		}
 	}
-	desk_col = ega_cols[wall_bg];
+	desk_col = ega_cols[desk_color >= 0 ? desk_color : wall_bg];
 	if (desk)
 		GrSetWindowBackgroundColor(desk, desk_col);
 }
@@ -580,39 +569,34 @@ static void draw_stars(int ex, int ey, int ew, int eh)
 	}
 }
 
-static void draw_wallpaper(int ex, int ey, int ew, int eh)
+/* draw columns cx..cx+cw-1 (cw <= WALL_MAXW), rows y0..y1-1 of the wallpaper */
+static void draw_wall_part(int cx, int cw, int y0, int y1)
 {
 	static unsigned char pix[WALL_STRIP * (WALL_MAXW / 2)];
 	static GR_BITMAP bits[16][WALL_STRIP * WALL_WORDS];
-	int x0 = ex > wall_x ? ex : wall_x;
-	int x1 = ex + ew < wall_x + wall_w ? ex + ew : wall_x + wall_w;
-	int y0 = ey > wall_y ? ey : wall_y;
-	int y1 = ey + eh < wall_y + wall_h ? ey + eh : wall_y + wall_h;
-	int rb = (wall_w + 1) / 2;
-	int w, words, y, n, r, x, c;
+	int rb = (wall_fw + 1) / 2;
+	int words = (cw + 15) >> 4;
+	int y, n, r, x, c, fy0, nrows;
 	unsigned int seen;
 
-	if (wall_fd < 0)
-		return;
-	if (wall_flags & WALL_STARS)
-		draw_stars(ex, ey, ew, eh);
-	if (x0 >= x1 || y0 >= y1)
-		return;
-	w = x1 - x0;
-	words = (w + 15) >> 4;
 	for (y = y0; y < y1; y += n) {
 		n = y1 - y < WALL_STRIP ? y1 - y : WALL_STRIP;
-		lseek(wall_fd, 10L + (long)(y - wall_y) * rb, SEEK_SET);
-		if (read(wall_fd, pix, n * rb) != n * rb)
+		fy0 = (y - wall_y) / wall_sc;
+		nrows = (y + n - 1 - wall_y) / wall_sc - fy0 + 1;
+		lseek(wall_fd, 10L + (long)fy0 * rb, SEEK_SET);
+		if (read(wall_fd, pix, nrows * rb) != nrows * rb)
 			return;
 		/* one pass: each pixel sets a bit in its colour's bitmap */
 		seen = 0;
 		for (r = 0; r < n; r++) {
-			const unsigned char *p = pix + r * rb;
+			const unsigned char *p = pix + ((y + r - wall_y) / wall_sc - fy0) * rb;
 			int base = r * words;
-			for (x = x0 - wall_x, c = 0; x < x1 - wall_x; x++, c++) {
-				int v = (x & 1) ? (p[x >> 1] & 15) : (p[x >> 1] >> 4);
-				GR_BITMAP *b = bits[v];
+			for (c = 0; c < cw; c++) {
+				int v;
+				GR_BITMAP *b;
+				x = (cx + c - wall_x) / wall_sc;
+				v = (x & 1) ? (p[x >> 1] & 15) : (p[x >> 1] >> 4);
+				b = bits[v];
 				if (!(seen & (1U << v))) {
 					seen |= 1U << v;
 					memset(b, 0, sizeof(bits[0]));
@@ -625,9 +609,28 @@ static void draw_wallpaper(int ex, int ey, int ew, int eh)
 			if (!(seen & (1U << c)))
 				continue;
 			GrSetGCForeground(gcb, ega_cols[c]);
-			GrBitmap(desk, gcb, x0, y, w, n, bits[c]);
+			GrBitmap(desk, gcb, cx, y, cw, n, bits[c]);
 		}
 	}
+}
+
+static void draw_wallpaper(int ex, int ey, int ew, int eh)
+{
+	int x0 = ex > wall_x ? ex : wall_x;
+	int x1 = ex + ew < wall_x + wall_w ? ex + ew : wall_x + wall_w;
+	int y0 = ey > wall_y ? ey : wall_y;
+	int y1 = ey + eh < wall_y + wall_h ? ey + eh : wall_y + wall_h;
+	int cx;
+
+	if (wall_fd < 0)
+		return;
+	if ((wall_flags & WALL_STARS) && (desk_color < 0 || desk_color == wall_bg))
+		draw_stars(ex, ey, ew, eh);
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	/* a strip at most WALL_MAXW wide at a time, so the buffers stay small */
+	for (cx = x0; cx < x1; cx += WALL_MAXW)
+		draw_wall_part(cx, x1 - cx < WALL_MAXW ? x1 - cx : WALL_MAXW, y0, y1);
 }
 
 /* ---------- taskbar ---------- */
@@ -998,7 +1001,7 @@ static void task_click(int px)
 
 static void draw_start_button(void)
 {
-	int down = menus[0].wid != 0;
+	int down = menus[0].wid != 0 && menus[0].items == start_menu;
 	int d = down ? 1 : 0;
 
 	fill(bar, C_FACE, START_X, START_Y, START_W, START_H);
@@ -1040,7 +1043,7 @@ static void draw_desk_icon(int i)
 	tw = text_width(s);
 	tx = x + (CELL_W - tw) / 2;
 	if (i == desk_sel) {
-		fill(desk, C_NAVY, tx - 2, y + ICON_TOP + 35, tw + 4, 14);
+		fill(desk, hl_col, tx - 2, y + ICON_TOP + 35, tw + 4, 14);
 		/* dotted focus outline would go here; keep it simple */
 	}
 	text(desk, C_WHITE, tx, y + ICON_TOP + 35, s);
@@ -1086,6 +1089,7 @@ static void desk_select(int i)
 
 static void open_dialog(void);
 static void open_runbox(void);
+static void open_calendar(void);
 
 static void do_action(char act, const char *arg)
 {
@@ -1099,35 +1103,38 @@ static void do_action(char act, const char *arg)
 	case A_HELP:
 		message("Help", help_text);
 		break;
-	case A_MOUSE:
-		set_mouse(arg);
-		break;
 	case A_SHUTDOWN:
 		open_dialog();
 		break;
 	case A_RUNBOX:
 		open_runbox();
 		break;
-	case A_LOOK:			/* used by terminals opened from now on */
-		strncpy(term_look, arg, sizeof(term_look) - 1);
-		save_word(LOOK_FILE, arg);
+	case A_SETTINGS:
+		run("sxset", arg);
 		break;
-	case A_WALL:
-		strncpy(wall_name, arg, sizeof(wall_name) - 1);
-		save_word(WALL_FILE, arg);
-		open_wallpaper();
-		GrClearArea(desk, 0, 0, scr_w, scr_h - BAR_H, GR_TRUE);
+	case A_CALENDAR:
+		open_calendar();
 		break;
 	}
 }
 
-static int is_checked(const struct mitem *it)
+/* SIGUSR1: the Settings program saved new settings */
+static void sigusr1(int sig)
 {
-	if (it->act == A_LOOK)
-		return !strcmp(it->arg, term_look);
-	if (it->act == A_WALL)
-		return !strcmp(it->arg, wall_name);
-	return 0;
+	signal(SIGUSR1, sigusr1);
+	reload_wanted = 1;
+}
+
+static void close_menu(int level);
+
+static void reload_settings(void)
+{
+	reload_wanted = 0;
+	close_menu(0);
+	load_settings();
+	open_wallpaper();
+	GrClearArea(desk, 0, 0, scr_w, scr_h - BAR_H, GR_TRUE);
+	draw_tray();			/* the time zone may have changed */
 }
 
 /* ---------- menus ---------- */
@@ -1177,16 +1184,9 @@ static void draw_item(struct menu *m, int i)
 		hline(m->wid, C_WHITE, left + 1, left + w - 2, y + 4);
 		return;
 	}
-	fill(m->wid, sel ? C_NAVY : C_FACE, left, y, w, h);
+	fill(m->wid, sel ? hl_col : C_FACE, left, y, w, h);
 	if (it->icon)
 		draw_art(m->wid, left + 4, y + (h - 16) / 2, 16, it->icon);
-	else if (is_checked(it)) {	/* Win95 check mark, 7x7, 2 thick */
-		int cx = left + 8, cy = y + h / 2 - 3, k;
-		for (k = 0; k < 3; k++)
-			vline(m->wid, fg, cx + k, cy + 2 + k, cy + 4 + k);
-		for (k = 0; k < 4; k++)
-			vline(m->wid, fg, cx + 3 + k, cy + 3 - k, cy + 5 - k);
-	}
 	text(m->wid, fg, left + 26, y + (h - 13) / 2, it->label);
 	if (it->act == A_SUB) {		/* little right-pointing triangle */
 		int ax = left + w - 10, ay = y + h / 2, k;
@@ -1264,8 +1264,8 @@ static void open_menu(int level, const struct mitem *items, int n, int x, int y_
 	close_menu(level);
 	m->items = items;
 	m->n = n;
-	m->banner = (level == 0);
-	m->item_h = level == 0 ? TOP_ITEM_H : SUB_ITEM_H;
+	m->banner = (items == start_menu);
+	m->item_h = items == start_menu ? TOP_ITEM_H : SUB_ITEM_H;
 	m->sel = -1;
 	m->open_sub = -1;
 	for (i = 0; i < n; i++)
@@ -1273,9 +1273,16 @@ static void open_menu(int level, const struct mitem *items, int n, int x, int y_
 			tw = text_width(items[i].label);
 	m->w = 6 + (m->banner ? BANNER_W : 0) + 26 + tw + 24;
 	m->h = item_top(m, n) + 3;
-	if (level == 0) {		/* above the Start button */
+	if (items == start_menu) {	/* above the Start button */
 		m->x = START_X;
 		m->y = scr_h - BAR_H - m->h + 1;
+	} else if (level == 0) {	/* a pop-up menu above x, y_anchor */
+		m->x = x;
+		m->y = y_anchor - m->h;
+		if (m->x + m->w > scr_w)
+			m->x = scr_w - m->w;
+		if (m->y < 0)
+			m->y = 0;
 	} else {			/* beside the item, kept on screen */
 		m->x = x;
 		m->y = y_anchor;
@@ -1805,6 +1812,205 @@ static void run_key(GR_KEY key)
 
 /* ---------- events ---------- */
 
+/* ---------- calendar (click on the clock) ---------- */
+
+#define CAL_W		200
+#define CAL_H		216
+#define CAL_COLW	26
+#define CAL_ROWH	18
+#define CAL_X0		9
+#define CAL_GRID_Y	52
+#define CAL_BTN_X	36
+#define CAL_BTN_Y	188
+#define CAL_BTN_W	128
+#define CAL_BTN_H	22
+
+static int cal_year, cal_mon;		/* month shown, cal_mon 0-11 */
+static GR_WINDOW_ID cal_prev_focus;
+
+static const char *const mon_names[12] = {
+	"January", "February", "March", "April", "May", "June", "July",
+	"August", "September", "October", "November", "December" };
+static const char *const day_names[7] = {
+	"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+	"Saturday" };
+
+static int days_in(int y, int m)
+{
+	static const char d[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+
+	if (m == 1 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0))
+		return 29;
+	return d[m];
+}
+
+/* 0 = Sunday; m is 0-11 */
+static int weekday(int y, int m, int d)
+{
+	static const char t[12] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+
+	if (m < 2)
+		y--;
+	return (y + y / 4 - y / 100 + y / 400 + t[m] + d) % 7;
+}
+
+static void cal_arrow(int x, int left)
+{
+	int k, cx = x + 8, cy = 15;
+
+	raised(cal, x, 6, 20, 18);
+	for (k = 0; k < 4; k++) {
+		if (left)
+			vline(cal, C_BLACK, cx + k, cy - k, cy + k);
+		else
+			vline(cal, C_BLACK, cx + 3 - k, cy - k, cy + k);
+	}
+}
+
+static void draw_cal(void)
+{
+	char buf[40];
+	time_t now = time(NULL);
+	struct tm *tm = localtime(&now);
+	int first, n, d, x, y, i;
+
+	fill(cal, C_FACE, 0, 0, CAL_W, CAL_H);
+	raised(cal, 0, 0, CAL_W, CAL_H);
+	cal_arrow(8, 1);
+	cal_arrow(CAL_W - 28, 0);
+	snprintf(buf, sizeof(buf), "%s %d", mon_names[cal_mon], cal_year);
+	bold(cal, C_BLACK, (CAL_W - text_width(buf)) / 2, 8, buf);
+
+	for (i = 0; i < 7; i++) {
+		buf[0] = day_names[i][0];
+		buf[1] = '\0';
+		text(cal, hl_col, CAL_X0 + i * CAL_COLW + (CAL_COLW - text_width(buf)) / 2,
+			32, buf);
+	}
+	hline(cal, C_DKGRAY, 6, CAL_W - 7, 48);
+	hline(cal, C_WHITE, 6, CAL_W - 7, 49);
+
+	first = weekday(cal_year, cal_mon, 1);
+	n = days_in(cal_year, cal_mon);
+	for (d = 1; d <= n; d++) {
+		int today = (d == tm->tm_mday && cal_mon == tm->tm_mon &&
+			cal_year == tm->tm_year + 1900);
+		i = first + d - 1;
+		x = CAL_X0 + (i % 7) * CAL_COLW;
+		y = CAL_GRID_Y + (i / 7) * CAL_ROWH;
+		snprintf(buf, sizeof(buf), "%d", d);
+		if (today)
+			fill(cal, hl_col, x + 2, y, CAL_COLW - 3, CAL_ROWH - 1);
+		text(cal, today ? C_WHITE : C_BLACK,
+			x + CAL_COLW - 6 - text_width(buf), y + 2, buf);
+	}
+
+	y = CAL_GRID_Y + 6 * CAL_ROWH + 2;
+	hline(cal, C_DKGRAY, 6, CAL_W - 7, y);
+	hline(cal, C_WHITE, 6, CAL_W - 7, y + 1);
+	snprintf(buf, sizeof(buf), "%s, %s %d", day_names[tm->tm_wday],
+		mon_names[tm->tm_mon], tm->tm_mday);
+	text(cal, C_BLACK, (CAL_W - text_width(buf)) / 2, y + 6, buf);
+
+	raised(cal, CAL_BTN_X, CAL_BTN_Y, CAL_BTN_W, CAL_BTN_H);
+	text(cal, C_BLACK, CAL_BTN_X + (CAL_BTN_W - text_width("Date & Time...")) / 2,
+		CAL_BTN_Y + 5, "Date & Time...");
+}
+
+static void cal_today(void)
+{
+	time_t now = time(NULL);
+	struct tm *tm = localtime(&now);
+
+	cal_year = tm->tm_year + 1900;
+	cal_mon = tm->tm_mon;
+}
+
+static void close_calendar(int give_back_focus)
+{
+	GR_WINDOW_INFO wi;
+
+	if (!cal)
+		return;
+	GrDestroyWindow(cal);
+	cal = 0;
+	if (give_back_focus && cal_prev_focus) {
+		GrGetWindowInfo(cal_prev_focus, &wi);
+		if (wi.wid == cal_prev_focus && wi.mapped)
+			GrSetFocus(cal_prev_focus);
+	}
+	cal_prev_focus = 0;
+}
+
+/* the calendar pops up above the clock */
+static void open_calendar(void)
+{
+	int x = scr_w - CAL_W - 2;
+
+	if (cal)
+		return;
+	close_menu(0);
+	cal_today();
+	cal_prev_focus = GrGetFocus();
+	if (cal_prev_focus == GR_ROOT_WINDOW_ID)
+		cal_prev_focus = 0;
+	cal = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "calendar", GR_ROOT_WINDOW_ID,
+		x, scr_h - BAR_H - CAL_H, CAL_W, CAL_H, C_FACE);
+	GrSelectEvents(cal, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_FOCUS_OUT);
+	GrMapWindow(cal);
+	GrRaiseWindow(cal);
+	GrSetFocus(cal);
+}
+
+static void cal_step(int dir)
+{
+	cal_mon += dir;
+	if (cal_mon < 0) {
+		cal_mon = 11;
+		cal_year--;
+	} else if (cal_mon > 11) {
+		cal_mon = 0;
+		cal_year++;
+	}
+	draw_cal();
+}
+
+static void cal_button(int x, int y)
+{
+	if (in_rect(x, y, 8, 6, 20, 18))
+		cal_step(-1);
+	else if (in_rect(x, y, CAL_W - 28, 6, 20, 18))
+		cal_step(1);
+	else if (in_rect(x, y, 30, 4, CAL_W - 60, 20)) {
+		cal_today();			/* the title: back to this month */
+		draw_cal();
+	} else if (in_rect(x, y, CAL_BTN_X, CAL_BTN_Y, CAL_BTN_W, CAL_BTN_H)) {
+		pressed(cal, CAL_BTN_X, CAL_BTN_Y, CAL_BTN_W, CAL_BTN_H);
+		close_calendar(0);
+		run("sxset", "datetime");
+	}
+}
+
+static void cal_key(GR_KEY key)
+{
+	switch (key) {
+	case MWKEY_LEFT:
+	case MWKEY_PAGEUP:
+		cal_step(-1);
+		break;
+	case MWKEY_RIGHT:
+	case MWKEY_PAGEDOWN:
+		cal_step(1);
+		break;
+	case MWKEY_ESCAPE:
+	case '\r':
+	case '\n':
+		close_calendar(1);
+		break;
+	}
+}
+
 static void desk_button(GR_EVENT_BUTTON *e)
 {
 	int i = desk_hit(e->x, e->y);
@@ -1860,6 +2066,22 @@ static void start_key(void)
 
 static void bar_button(GR_EVENT_BUTTON *e)
 {
+	if (in_rect(e->x, e->y, tray_x, START_Y, tray_w, START_H)) {
+		/* the clock: calendar, or a menu on a right-click */
+		if (e->changebuttons & GR_BUTTON_R) {
+			close_calendar(0);
+			if (menus[0].wid)
+				close_menu(0);
+			else
+				open_menu(0, clock_menu, NITEMS(clock_menu),
+					tray_x, scr_h - BAR_H);
+		} else if (cal)
+			close_calendar(1);
+		else
+			open_calendar();
+		return;
+	}
+	close_calendar(0);
 	if (in_rect(e->x, e->y, START_X, START_Y, START_W, START_H)) {
 		if (menus[0].wid)
 			close_menu(0);
@@ -1874,7 +2096,7 @@ static void bar_button(GR_EVENT_BUTTON *e)
 static int is_ours(GR_WINDOW_ID w)
 {
 	return w == desk || w == bar || w == menus[0].wid || w == menus[1].wid ||
-		(catcher && w == catcher);
+		(catcher && w == catcher) || (cal && w == cal);
 }
 
 static void handle(GR_EVENT *ev)
@@ -1892,6 +2114,8 @@ static void handle(GR_EVENT *ev)
 			draw_dlg();
 		else if (rdlg && ev->exposure.wid == rdlg)
 			draw_run();
+		else if (cal && ev->exposure.wid == cal)
+			draw_cal();
 		else if ((level = menu_level(ev->exposure.wid)) >= 0)
 			draw_menu_area(&menus[level], ev->exposure.x, ev->exposure.y,
 				ev->exposure.width, ev->exposure.height);
@@ -1909,6 +2133,8 @@ static void handle(GR_EVENT *ev)
 			dlg_button_down(ev->button.x, ev->button.y);
 		else if (rdlg && ev->button.wid == rdlg)
 			run_button_down(ev->button.x, ev->button.y);
+		else if (cal && ev->button.wid == cal)
+			cal_button(ev->button.x, ev->button.y);
 		else if ((level = menu_level(ev->button.wid)) >= 0) {
 			int i = menu_hit(&menus[level], ev->button.x, ev->button.y);
 			if (i >= 0)
@@ -1938,6 +2164,8 @@ static void handle(GR_EVENT *ev)
 			dlg_key(ev->keystroke.ch);
 		else if (rdlg && ev->keystroke.wid == rdlg)
 			run_key(ev->keystroke.ch);
+		else if (cal && ev->keystroke.wid == cal)
+			cal_key(ev->keystroke.ch);
 		else if (ev->keystroke.wid == desk)
 			desk_key(ev->keystroke.ch);
 		break;
@@ -1946,6 +2174,8 @@ static void handle(GR_EVENT *ev)
 		/* another window was clicked: close the Start menu */
 		if (menus[0].wid && ev->general.wid == menus[0].wid)
 			close_menu(0);
+		else if (cal && ev->general.wid == cal)
+			close_calendar(0);
 		break;
 
 	case GR_EVENT_TYPE_CHLD_UPDATE:
@@ -1972,6 +2202,7 @@ int main(int argc, char **argv)
 
 	signal(SIGCHLD, reaper);
 	signal(SIGTERM, sigterm);
+	signal(SIGUSR1, sigusr1);
 	signal(SIGHUP, SIG_IGN);
 	setsid();
 #ifdef ELKS
@@ -1986,8 +2217,13 @@ int main(int argc, char **argv)
 	GrGetScreenInfo(&si);
 	scr_w = si.cols;
 	scr_h = si.rows;
-	load_word(LOOK_FILE, term_look, sizeof(term_look));
-	load_word(WALL_FILE, wall_name, sizeof(wall_name));
+	{
+		/* so the Settings program can tell us to read the files again */
+		static char env[24];
+		snprintf(env, sizeof(env), PID_ENV "=%d", (int)getpid());
+		putenv(env);
+	}
+	load_settings();
 	open_wallpaper();
 
 	gc = GrNewGC();
@@ -2011,10 +2247,20 @@ int main(int argc, char **argv)
 	/* Windows key / Ctrl+Esc: the kernel sends ESC [ W, Nano-X makes it LMETA */
 	GrGrabKey(bar, MWKEY_LMETA, GR_GRAB_HOTKEY_EXCLUSIVE);
 
+	/* set the clock from the internet, if the network is up (Settings) */
+	{
+		char word[8] = "on";
+		load_word(NETTIME_FILE, word, sizeof(word));
+		if (strcmp(word, "off"))
+			run("nettime", "-q");
+	}
+
 	for (;;) {
 		time_t now;
 
 		GrGetNextEventTimeout(&ev, hover_pending ? 50L : 500L);
+		if (reload_wanted)
+			reload_settings();
 		if (ev.type != GR_EVENT_TYPE_TIMEOUT && ev.type != GR_EVENT_TYPE_NONE)
 			handle(&ev);
 		else if (!hover_pending)
