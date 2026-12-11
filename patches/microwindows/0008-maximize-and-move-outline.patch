@@ -1,0 +1,549 @@
+SX-ELKS: working Maximize box, window outline while moving
+- wmaction.c: the maximize box now works. A click fills the screen above
+  the 28-pixel taskbar; the box turns into a "restore" box and a second
+  click puts the window back where it was, at its old size. A maximized
+  window can't be dragged. The client window is resized with its frame,
+  so a program that selects GR_EVENT_MASK_UPDATE gets GR_UPDATE_SIZE.
+- nxpaintnc.c: minimize box on every window with a close box; the
+  maximize box is drawn disabled (grey) only on NORESIZE windows.
+- wmutil.c: wm_add_window cleared only some fields of a new window
+  record; close/minimize/maximize flags started as leftover heap bytes.
+- srvclip1.c (the clipper ELKS uses): GR_MODE_EXCLUDECHILDREN on the root
+  window now draws over its children, as srvclip2.c already did. The WM's
+  XOR outline while moving (OUTLINE_MOVE=1 on ELKS) was drawn under the
+  desktop's full-screen window, so nothing showed while dragging.
+- Fixed-size programs say so with GR_WM_PROPS_NORESIZE: Calculator,
+  Clock, Minesweeper, Tetris, Terminal (80x25 grid), Image Viewer,
+  Select File and Help (nxmsg). Corner-drag resizing also skips them.
+- nxedit: follows its frame's size (menu bar and text area resize, the
+  cursor stays in view). nxworld: the map fits the new window size.
+
+diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
+index 87c59a4..0dae477 100644
+--- a/src/demos/nanox/nxcalc.c
++++ b/src/demos/nanox/nxcalc.c
+@@ -83,7 +83,7 @@ int main(int argc, char **argv) {
+         return 1;
+     }
+ 
+-    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Calculator", GR_ROOT_WINDOW_ID,
++    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|GR_WM_PROPS_NORESIZE, "Calculator", GR_ROOT_WINDOW_ID,
+                         10, 10, WIN_W, WIN_H, GrGetSysColor(GR_COLOR_WINDOW));
+ 
+     GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+diff --git a/src/demos/nanox/nxclock.c b/src/demos/nanox/nxclock.c
+index d605a6c..55ddb87 100644
+--- a/src/demos/nanox/nxclock.c
++++ b/src/demos/nanox/nxclock.c
+@@ -63,7 +63,7 @@ main(int ac, char **av)
+ 	}
+ 	
+ 	/* create window*/
+-	w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Clock", GR_ROOT_WINDOW_ID,
++	w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|GR_WM_PROPS_NORESIZE, "Clock", GR_ROOT_WINDOW_ID,
+ 		-1, -1, CWIDTH, CHEIGHT, GrGetSysColor(GR_COLOR_WINDOW));
+ 		
+ 	GrSelectEvents(w1, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ);
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+index 3a3fe30..07d3395 100644
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -2296,7 +2296,8 @@ static int nx_init(void)
+ 
+     GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
+     GrSelectEvents(mbar, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
+-    GrSelectEvents(frame, GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
++    GrSelectEvents(frame, GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ |
++                   GR_EVENT_MASK_UPDATE);
+ 
+     GrMapWindow(win);
+     GrMapWindow(mbar);
+@@ -2413,6 +2414,22 @@ int main(int argc, char **argv)
+                 file_command(M_EXIT);
+             break;
+ 
++        case GR_EVENT_TYPE_UPDATE:
++            /* maximized, restored or resized by the window manager */
++            if (ev.update.wid == frame && ev.update.utype == GR_UPDATE_SIZE &&
++                ev.update.height > MBAR_H + 3 * LINE_HEIGHT) {
++                WIN_W = ev.update.width;
++                WIN_H = ev.update.height - MBAR_H;
++                if (fmenu)
++                    fm_close();
++                GrResizeWindow(mbar, WIN_W, MBAR_H);
++                GrResizeWindow(win, WIN_W, WIN_H);
++                keep_cursor_visible();
++                GrClearWindow(win, GR_TRUE);
++                draw_mbar();
++            }
++            break;
++
+         default:
+             break;
+         }
+diff --git a/src/demos/nanox/nxjpeg.c b/src/demos/nanox/nxjpeg.c
+index e8df14c..b16c710 100755
+--- a/src/demos/nanox/nxjpeg.c
++++ b/src/demos/nanox/nxjpeg.c
+@@ -1082,7 +1082,7 @@ int main(int argc, char **argv)
+ 	snprintf(title, sizeof(title),"NXJPEG - viewing %.20s", base);
+ 	
+     GR_WINDOW_ID wid =
+-        GrNewWindowEx(GR_WM_PROPS_APPWINDOW,
++        GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE,
+                       title,
+                       GR_ROOT_WINDOW_ID,
+                       LEFT_WINDOW_MARGIN, 0, w, h,
+diff --git a/src/demos/nanox/nxmine.c b/src/demos/nanox/nxmine.c
+index 151ff3d..6a08e62 100644
+--- a/src/demos/nanox/nxmine.c
++++ b/src/demos/nanox/nxmine.c
+@@ -423,7 +423,7 @@ main(int argc,char **argv)
+ 	 */
+ 	COLS = si.cols - 50;
+ 	ROWS = si.rows - 120;
+-	mainwid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Minesweeper", GR_ROOT_WINDOW_ID,
++	mainwid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|GR_WM_PROPS_NORESIZE, "Minesweeper", GR_ROOT_WINDOW_ID,
+ 		0, 0, COLS, ROWS, BLACK);
+  
+ 	/*
+diff --git a/src/demos/nanox/nxmsg.c b/src/demos/nanox/nxmsg.c
+index a49618c..c71b814 100644
+--- a/src/demos/nanox/nxmsg.c
++++ b/src/demos/nanox/nxmsg.c
+@@ -290,7 +290,8 @@ int main(int argc, char *argv[])
+     {
+         GR_WM_PROPERTIES props;
+         memset(&props, 0, sizeof(props));
+-        props.flags = GR_WM_FLAGS_TITLE;
++        props.flags = GR_WM_FLAGS_TITLE | GR_WM_FLAGS_PROPS;
++        props.props = GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE;
+         props.title = title;
+         GrSetWMProperties(win, &props);
+     }
+diff --git a/src/demos/nanox/nxselect.c b/src/demos/nanox/nxselect.c
+index 9fe7091..9cea88b 100644
+--- a/src/demos/nanox/nxselect.c
++++ b/src/demos/nanox/nxselect.c
+@@ -330,7 +330,7 @@ static void set_title(GR_WINDOW_ID win, const char *title)
+     memset(&props, 0, sizeof(props));
+     props.flags = GR_WM_FLAGS_TITLE | GR_WM_FLAGS_PROPS;
+     props.title = (char *)title;
+-    props.props = GR_WM_PROPS_APPWINDOW;
++    props.props = GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE;
+ 
+     GrSetWMProperties(win, &props);
+ }
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index 919deee..27476d8 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -1920,7 +1920,7 @@ main(int argc, char **argv)
+     GrGetFontInfo(regFont, &fi);
+     winw = col * fi.maxwidth;
+     winh = row * fi.height;
+-    w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID, -1, -1,
++    w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|GR_WM_PROPS_NORESIZE, TITLE, GR_ROOT_WINDOW_ID, -1, -1,
+                        winw, winh, stdbackground);
+ 
+     GrSelectEvents(w1, GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_EXPOSURE |
+diff --git a/src/demos/nanox/nxtetris.c b/src/demos/nanox/nxtetris.c
+index 683eb24..c35cb39 100644
+--- a/src/demos/nanox/nxtetris.c
++++ b/src/demos/nanox/nxtetris.c
+@@ -770,7 +770,7 @@ void init_game(nstate *state)
+ 		WELL_VISIBLE_HEIGHT = 16;
+ 	}
+ 
+-	state->main_window = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Tetris",
++	state->main_window = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|GR_WM_PROPS_NORESIZE, "Tetris",
+ 					GR_ROOT_WINDOW_ID, -1, -1,
+ 					MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT, MAIN_WINDOW_BACKGROUND_COLOUR);
+ 	GrSelectEvents(state->main_window, GR_EVENT_MASK_EXPOSURE |
+diff --git a/src/demos/nanox/nxworld.c b/src/demos/nanox/nxworld.c
+index ad52740..944cb4e 100644
+--- a/src/demos/nanox/nxworld.c
++++ b/src/demos/nanox/nxworld.c
+@@ -149,6 +149,7 @@ static void showselection(GR_BOOL show);
+ static void showcoords(GR_BOOL show);
+ static void mintostr(char *buf, long minutes);
+ static void setzoom(FLOAT newzoom);
++static void doupdate(GR_EVENT_UPDATE *up);
+ static int load(char *fn);
+ static int replay(void);
+ 
+@@ -259,6 +260,9 @@ poll_events(void)
+ 		case GR_EVENT_TYPE_KEY_DOWN:
+ 			dokeydown(&event.keystroke);
+ 			break;
++		case GR_EVENT_TYPE_UPDATE:
++			doupdate(&event.update);
++			break;
+ 		}
+ 	}
+ }
+@@ -292,14 +296,15 @@ main(int argc, char **argv)
+ 	selectxscale = 4;
+ 	selectyscale = 3;
+ 	coordx = 0;
+-	coordy = MAPW - 1;
++	coordy = mapheight - 1;
+ 	mapwid = GrNewWindow(mainwid, 1, 1, mapwidth, mapheight, 1, BLACK, WHITE);
+ 	wmprops.flags = GR_WM_FLAGS_PROPS | GR_WM_FLAGS_TITLE;
+ 	wmprops.props = GR_WM_PROPS_CAPTION | GR_WM_PROPS_CLOSEBOX | GR_WM_PROPS_BORDER;
+ 	wmprops.title = "World";
+ 	GrSetWMProperties(mainwid, &wmprops);
+ 
+-	GrSelectEvents(mainwid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ);
++	GrSelectEvents(mainwid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ |
++		GR_EVENT_MASK_UPDATE);
+ 	GrSelectEvents(mapwid, GR_EVENT_MASK_EXPOSURE |
+ 		GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_BUTTON_UP |
+ 		GR_EVENT_MASK_MOUSE_POSITION | GR_EVENT_MASK_KEY_DOWN);
+@@ -342,11 +347,34 @@ checkevent(void)
+ 		case GR_EVENT_TYPE_KEY_DOWN:
+ 			dokeydown(&event.keystroke);
+ 			break;
++		case GR_EVENT_TYPE_UPDATE:
++			doupdate(&event.update);
++			break;
+ 		case GR_EVENT_TYPE_CLOSE_REQ:
+ 			seg_quit();
+ 	}
+ }
+ 
++/* the window was maximized, restored or resized: fit the map to it */
++static void
++doupdate(GR_EVENT_UPDATE *up)
++{
++	if (up->wid != mainwid || up->utype != GR_UPDATE_SIZE)
++		return;
++	if (up->width < 40 || up->height < 40)
++		return;
++	if (up->width - 2 == mapwidth && up->height - 2 == mapheight)
++		return;
++	mapwidth = up->width - 2;
++	mapheight = up->height - 2;
++	mapxorig = mapwidth / 2;
++	mapyorig = mapheight / 2;
++	coordy = mapheight - 1;
++	GrResizeWindow(mapwid, mapwidth, mapheight);
++	setzoom(zoom);
++	GrClearWindow(mapwid, GR_TRUE);	/* exposure redraws the map */
++}
++
+ 
+ static void
+ doexposure(GR_EVENT_EXPOSURE *ep)
+diff --git a/src/include/nanowm.h b/src/include/nanowm.h
+index 34fa1ad..4d0b5c9 100644
+--- a/src/include/nanowm.h
++++ b/src/include/nanowm.h
+@@ -34,11 +34,16 @@
+ #define CXFRAME		(CXBORDER*2)	/* width of frame*/
+ #define CYFRAME		(CYBORDER*2)	/* height of frame*/
+ /*
+- * Minimize box: left of the (disabled) maximize box, which is 2 pixels left
+- * of the close box. Only on windows with a close box and without NORESIZE.
++ * Minimize and maximize boxes: the maximize box is 2 pixels left of the
++ * close box, the minimize box right next to it. On every window with a
++ * close box; the maximize box is drawn disabled on NORESIZE windows.
+  * x is the container width; returns the box's x in container coords.
++ * A maximized window fills the screen above a taskbar WIN95_TASKBAR_H high.
+  */
+ #define WIN95_MINMAX	1
++#ifndef WIN95_TASKBAR_H
++#define WIN95_TASKBAR_H	28
++#endif
+ #define CXMINBOX	16
+ #define CLOSEBOX_X(w, cxb)	((w) - CXCLOSEBOX - (cxb) - 2)
+ #define MAXBOX_X(w, cxb)	(CLOSEBOX_X(w, cxb) - 2 - CXMINBOX)
+@@ -121,6 +126,10 @@ struct windowlist {
+ 	int close;			/* Close button pressed*/
+ #if WIN95_MINMAX
+ 	int minimize;			/* Minimize button pressed*/
++	int maximize;			/* Maximize button pressed*/
++	int maximized;			/* container fills the work area*/
++	GR_COORD rx, ry;		/* container place before maximizing*/
++	GR_SIZE rw, rh;			/* container size before maximizing*/
+ #endif
+ 	int active;			/* Whether this window is active or not */
+ 	void *data;			/* Data associated with this window */
+@@ -177,6 +186,9 @@ int wm_chld_update(GR_EVENT_UPDATE *event);
+ void wm_container_exposure(win *window, GR_EVENT_EXPOSURE *event);
+ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event);
+ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event);
++#if WIN95_MINMAX
++void wm_toggle_maximize(win *window);
++#endif
+ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event);
+ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event);
+ void wm_container_mouse_exit(win *window, GR_EVENT_GENERAL *event);
+diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
+index bd2e2d7..cbc5f2f 100644
+--- a/src/nanox/nxpaintnc.c
++++ b/src/nanox/nxpaintnc.c
+@@ -82,20 +82,38 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
+ 		GrLine(id, gc, cx+6, cy, cx, cy+6);
+ 		GrLine(id, gc, cx+7, cy, cx+1, cy+6);
+ 
+-		if (!(props & GR_WM_PROPS_NORESIZE)) {
+-			/* maximize box, disabled: ELKS programs can't resize yet*/
++		{
++			/*
++			 * maximize box: a window, or two windows (restore)
++			 * when maximized; drawn disabled on NORESIZE windows
++			 */
+ 			bx -= 2 + CXMINBOX;
+ 			GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNFACE));
+ 			GrFillRect(id, gc, bx, by, CXMINBOX, CYCLOSEBOX);
+ 			nxDraw3dOutset(id, bx, by, CXMINBOX, CYCLOSEBOX);
+ 			cx = bx + 3;
+ 			cy = by + 2;
+-			GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNHIGHLIGHT));
+-			GrRect(id, gc, cx+1, cy+1, 9, 9);
+-			GrLine(id, gc, cx+1, cy+2, cx+9, cy+2);
+-			GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_GRAYTEXT));
+-			GrRect(id, gc, cx, cy, 9, 9);
+-			GrLine(id, gc, cx, cy+1, cx+8, cy+1);
++			if (props & GR_WM_PROPS_NORESIZE) {
++				GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNHIGHLIGHT));
++				GrRect(id, gc, cx+1, cy+1, 9, 9);
++				GrLine(id, gc, cx+1, cy+2, cx+9, cy+2);
++				GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_GRAYTEXT));
++				GrRect(id, gc, cx, cy, 9, 9);
++				GrLine(id, gc, cx, cy+1, cx+8, cy+1);
++			} else if (props & GR_WM_PROPS_MAXIMIZE) {
++				GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNTEXT));
++				GrRect(id, gc, cx+3, cy, 6, 6);	/* back window*/
++				GrLine(id, gc, cx+3, cy+1, cx+8, cy+1);
++				GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNFACE));
++				GrFillRect(id, gc, cx, cy+3, 6, 6);
++				GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNTEXT));
++				GrRect(id, gc, cx, cy+3, 6, 6);	/* front window*/
++				GrLine(id, gc, cx, cy+4, cx+5, cy+4);
++			} else {
++				GrSetGCForeground(gc, GrGetSysColor(GR_COLOR_BTNTEXT));
++				GrRect(id, gc, cx, cy, 9, 9);
++				GrLine(id, gc, cx, cy+1, cx+8, cy+1);
++			}
+ 
+ 			/* minimize box*/
+ 			bx -= CXMINBOX;
+diff --git a/src/nanox/srvclip1.c b/src/nanox/srvclip1.c
+index 6afe76a..ff4bae3 100644
+--- a/src/nanox/srvclip1.c
++++ b/src/nanox/srvclip1.c
+@@ -40,10 +40,13 @@ GsSetClipWindow(GR_WINDOW *wp, MWCLIPREGION *userregion, int flags)
+ 	GR_BOOL		toomany;	/* TRUE if too many clip rects */
+ 	MWCLIPRECT	cliprects[MAX_CLIPRECTS];	/* clip rectangles */
+ 
+-	if (!wp->realized || !wp->output || (wp == clipwp))
++	static int	clipflags;	/* flags the clip was made with */
++
++	if (!wp->realized || !wp->output || (wp == clipwp && flags == clipflags))
+ 		return;
+ 
+ 	clipwp = wp;
++	clipflags = flags;
+ 
+ 	/*
+ 	 * Start with the rectangle for the complete window.
+@@ -110,8 +113,13 @@ GsSetClipWindow(GR_WINDOW *wp, MWCLIPREGION *userregion, int flags)
+ 		pwp = wp->parent;
+ 
+ 		if(!pwp) {
+-			/* We're clipping the root window*/
+-			sibwp = rootwp->children;
++			/*
++			 * We're clipping the root window. GR_MODE_EXCLUDECHILDREN
++			 * draws over its children, as in srvclip2.c: the WM's
++			 * XOR outline while moving a window needs this when a
++			 * desktop window covers the whole root (SX-ELKS).
++			 */
++			sibwp = (flags & GR_MODE_EXCLUDECHILDREN)? NULL: rootwp->children;
+ 			wp = NULL;
+ 		} else
+ 			sibwp = pwp->children;
+diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
+index 9b88ee6..9d86422 100644
+--- a/src/nanox/wmaction.c
++++ b/src/nanox/wmaction.c
+@@ -140,17 +140,19 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+ 		}
+ #if WIN95_MINMAX
+ 		/* minimize box: minimize on button up*/
+-		if (!(info.props & GR_WM_PROPS_NORESIZE)) {
+-			r.x = MINBOX_X(info.width, cxborder);
+-			r.width = CXMINBOX;
+-			if (PtInRect(&r, event->x, event->y)) {
+-				window->minimize = GR_TRUE;
+-				return;
+-			}
+-			/* the maximize box is disabled: ignore clicks on it*/
+-			r.x = MAXBOX_X(info.width, cxborder);
+-			if (PtInRect(&r, event->x, event->y))
+-				return;
++		r.x = MINBOX_X(info.width, cxborder);
++		r.width = CXMINBOX;
++		if (PtInRect(&r, event->x, event->y)) {
++			window->minimize = GR_TRUE;
++			return;
++		}
++		/* maximize box: maximize/restore on button up, unless NORESIZE*/
++		r.x = MAXBOX_X(info.width, cxborder);
++		if (PtInRect(&r, event->x, event->y)) {
++			if (!(info.props & GR_WM_PROPS_NORESIZE) &&
++			    !(cinfo.props & GR_WM_PROPS_NORESIZE))
++				window->maximize = GR_TRUE;
++			return;
+ 		}
+ #endif
+ 	}
+@@ -246,6 +248,11 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+ 	/* Don't allow window move if NOMOVE property set*/
+ 	if ((info.props & GR_WM_PROPS_NOMOVE) || (cinfo.props & GR_WM_PROPS_NOMOVE))
+ 		return;
++#if WIN95_MINMAX
++	/* a maximized window stays put until restored*/
++	if (window->maximized)
++		return;
++#endif
+ 
+ 	if(!window->data)
+ 		if(!(window->data = malloc(sizeof(struct pos_size))))
+@@ -270,6 +277,60 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+ 	window->active = GR_TRUE;
+ }
+ 
++#if WIN95_MINMAX
++/*
++ * Maximize the container to fill the screen above the taskbar, or put it
++ * back where it was. The client is resized with it, so it gets a
++ * GR_UPDATE_SIZE event if it selected GR_EVENT_MASK_UPDATE.
++ */
++void wm_toggle_maximize(win *window)
++{
++	GR_WINDOW_INFO info, cinfo;
++	GR_WM_PROPERTIES props;
++	GR_SCREEN_INFO si;
++	GR_SIZE dw, dh, w, h;
++
++	GrGetWindowInfo(window->wid, &info);
++	GrGetWindowInfo(window->clientid, &cinfo);
++	dw = info.width - cinfo.width;
++	dh = info.height - cinfo.height;
++
++	GrGetWMProperties(window->clientid, &props);
++	if (props.title)
++		free(props.title);
++	props.flags = GR_WM_FLAGS_PROPS;
++
++	if (!window->maximized) {
++		GrGetScreenInfo(&si);
++		w = si.cols;
++		h = si.rows - WIN95_TASKBAR_H;
++		if (w <= dw || h <= dh)
++			return;
++		window->rx = info.x;
++		window->ry = info.y;
++		window->rw = info.width;
++		window->rh = info.height;
++		GrMoveWindow(window->wid, 0, 0);
++		window->maximized = GR_TRUE;
++		props.props |= GR_WM_PROPS_MAXIMIZE;
++	} else {
++		w = window->rw;
++		h = window->rh;
++		window->maximized = GR_FALSE;
++		props.props &= ~GR_WM_PROPS_MAXIMIZE;
++		if (w <= dw || h <= dh)
++			return;
++		GrMoveWindow(window->wid, window->rx, window->ry);
++	}
++	GrSetWMProperties(window->clientid, &props);
++	GrResizeWindow(window->wid, w, h);
++	GrResizeWindow(window->clientid, w - dw, h - dh);
++	GrRaiseWindow(window->wid);
++	GrSetFocus(window->clientid);
++	wm_redraw_ncarea(window);
++}
++#endif
++
+ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+ {
+ 	GR_RECT		r;
+@@ -330,11 +391,21 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+ 				return;
+ 			}
+ 		}
++		if (window->maximize == GR_TRUE) {
++			r.x = MAXBOX_X(info.width, cxborder);
++			r.width = CXMINBOX;
++			window->maximize = GR_FALSE;
++			if (PtInRect(&r, event->x, event->y)) {
++				wm_toggle_maximize(window);
++				return;
++			}
++		}
+ #endif
+ 	}
+ 	window->close = GR_FALSE;
+ #if WIN95_MINMAX
+ 	window->minimize = GR_FALSE;
++	window->maximize = GR_FALSE;
+ #endif
+ 
+ 	if(window->active) {
+diff --git a/src/nanox/wmclients.c b/src/nanox/wmclients.c
+index 15e92d1..8a6d048 100644
+--- a/src/nanox/wmclients.c
++++ b/src/nanox/wmclients.c
+@@ -129,6 +129,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+ #if WIN95_MINMAX
+ 	window.close = GR_FALSE;
+ 	window.minimize = GR_FALSE;
++	window.maximize = GR_FALSE;
++	window.maximized = GR_FALSE;
+ #endif
+ 	window.active = 0;
+ 	window.data = NULL;
+@@ -157,6 +159,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+ #if WIN95_MINMAX
+ 	window.close = GR_FALSE;
+ 	window.minimize = GR_FALSE;
++	window.maximize = GR_FALSE;
++	window.maximized = GR_FALSE;
+ #endif
+ 	window.active = 0;
+ 	window.clientid = 0;
+diff --git a/src/nanox/wmevents.c b/src/nanox/wmevents.c
+index 5cbbfc6..b8aeaa4 100644
+--- a/src/nanox/wmevents.c
++++ b/src/nanox/wmevents.c
+@@ -26,6 +26,8 @@ void wm_init(void)
+ #if WIN95_MINMAX
+ 		window.close = GR_FALSE;
+ 		window.minimize = GR_FALSE;
++		window.maximize = GR_FALSE;
++		window.maximized = GR_FALSE;
+ #endif
+ 		window.active = 0;
+ 		window.data = NULL;
+diff --git a/src/nanox/wmutil.c b/src/nanox/wmutil.c
+index 5af65d6..1239955 100644
+--- a/src/nanox/wmutil.c
++++ b/src/nanox/wmutil.c
+@@ -50,6 +50,12 @@ int wm_add_window (win * window)
+ 	w->pid = window->pid;
+ 	w->type = window->type;
+ 	w->sizing = GR_FALSE;	/* window->sizing*/
++#if WIN95_MINMAX
++	w->close = GR_FALSE;
++	w->minimize = GR_FALSE;
++	w->maximize = GR_FALSE;
++	w->maximized = GR_FALSE;
++#endif
+ 	w->active = window->active;
+ 	w->clientid = window->clientid;
+ 	w->data = window->data;
