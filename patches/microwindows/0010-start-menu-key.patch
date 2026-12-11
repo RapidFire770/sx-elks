@@ -1,10 +1,10 @@
 SX-ELKS: Start menu key reaches sxdesk from any window
 - kbd_tty.c: ESC [ W from the SX-ELKS kernel (Windows key or Ctrl+Esc,
   elks patch 0009) becomes MWKEY_LMETA.
-- client.c, srvnet.c: GrGrabKey/GrUngrabKey are built on ELKS too (the
-  TINY build left them out; the server side was already there), so sxdesk
-  can take that key as a hotkey whichever window has the focus. Grabs are
-  dropped when their client exits.
+- client.c, srvnet.c, srvfunc.c: GrGrabKey/GrUngrabKey are built on ELKS
+  too (the TINY build left them out), so sxdesk can take that key as a
+  hotkey whichever window has the focus. Grabs are dropped when their
+  client exits.
 
 diff --git a/src/drivers/kbd_tty.c b/src/drivers/kbd_tty.c
 index 3da63c9..0d9ed49 100644
@@ -41,6 +41,21 @@ index 2a98720..98cecb4 100644
 +#if !MW_FEATURE_TINY
  /**
   * This passes transform data to the mouse input engine. 
+  *
+diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
+index 3455994..a05d447 100644
+--- a/src/nanox/srvfunc.c
++++ b/src/nanox/srvfunc.c
+@@ -4127,7 +4127,10 @@ GrSetTransform(GR_TRANSFORM *trans)
+ 	GdSetTransform(trans);
+ 	SERVER_UNLOCK();
+ }
++#endif
+ 
++/* SX-ELKS: key grabs on ELKS too, for the Start menu hotkey*/
++#if !MW_FEATURE_TINY || ELKS
+ /**
+  * Grab a key for a specific window.
   *
 diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
 index 5cc84fd..c58b6c6 100644
