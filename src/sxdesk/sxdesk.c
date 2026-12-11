@@ -184,6 +184,7 @@ static struct menu menus[2];		/* 0 = Start menu, 1 = submenu */
  * click is used up closing the menu.
  */
 static GR_WINDOW_ID catcher;
+static GR_WINDOW_ID menu_prev_focus;	/* window to give the keys back to */
 static int kbd_level;			/* menu the arrow keys move in */
 #define HOVER_MS	300
 static int hover_pending;		/* a submenu open/close is waiting */
@@ -1225,12 +1226,21 @@ static void close_menu(int level)
 		if (kbd_level == 1)
 			kbd_level = 0;
 	} else {
+		GR_WINDOW_INFO wi;
+
 		kbd_level = 0;
 		if (catcher) {
 			GrDestroyWindow(catcher);
 			catcher = 0;
 		}
 		draw_start_button();
+		/* give the keyboard back to the window that had it */
+		if (menu_prev_focus) {
+			GrGetWindowInfo(menu_prev_focus, &wi);
+			if (wi.wid == menu_prev_focus && wi.mapped)
+				GrSetFocus(menu_prev_focus);
+			menu_prev_focus = 0;
+		}
 	}
 }
 
@@ -1265,6 +1275,9 @@ static void open_menu(int level, const struct mitem *items, int n, int x, int y_
 	if (level == 0) {
 		GR_WM_PROPERTIES p;
 
+		menu_prev_focus = GrGetFocus();
+		if (menu_prev_focus == GR_ROOT_WINDOW_ID)
+			menu_prev_focus = 0;
 		catcher = GrNewInputWindow(GR_ROOT_WINDOW_ID, 0, 0, scr_w, scr_h);
 		p.flags = GR_WM_FLAGS_PROPS;	/* no frame from the WM */
 		p.props = GR_WM_PROPS_NODECORATE;
@@ -1819,6 +1832,20 @@ static void desk_key(GR_KEY key)
 	}
 }
 
+/* the Windows key (or Ctrl+Esc) opens the Start menu, or closes it */
+static void start_key(void)
+{
+	if (menus[0].wid) {
+		close_menu(0);
+		return;
+	}
+	if (dlg || rdlg)
+		return;
+	raise_bar();
+	open_menu(0, start_menu, NITEMS(start_menu), 0, 0);
+	menu_step(&menus[0], 1);	/* highlight the first item */
+}
+
 static void bar_button(GR_EVENT_BUTTON *e)
 {
 	if (in_rect(e->x, e->y, START_X, START_Y, START_W, START_H)) {
@@ -1890,7 +1917,10 @@ static void handle(GR_EVENT *ev)
 		break;
 
 	case GR_EVENT_TYPE_KEY_DOWN:
-		if (menus[0].wid)
+		if (ev->keystroke.ch == MWKEY_LMETA) {
+			/* Windows key or Ctrl+Esc, from any window */
+			start_key();
+		} else if (menus[0].wid)
 			menu_key(ev->keystroke.ch);
 		else if (dlg && ev->keystroke.wid == dlg)
 			dlg_key(ev->keystroke.ch);
@@ -1966,6 +1996,8 @@ int main(int argc, char **argv)
 	GrLowerWindow(desk);
 	GrMapWindow(bar);
 	GrSetFocus(desk);
+	/* Windows key / Ctrl+Esc: the kernel sends ESC [ W, Nano-X makes it LMETA */
+	GrGrabKey(bar, MWKEY_LMETA, GR_GRAB_HOTKEY_EXCLUSIVE);
 
 	for (;;) {
 		time_t now;

@@ -1,0 +1,66 @@
+SX-ELKS: Start menu key reaches sxdesk from any window
+- kbd_tty.c: ESC [ W from the SX-ELKS kernel (Windows key or Ctrl+Esc,
+  elks patch 0009) becomes MWKEY_LMETA.
+- client.c, srvnet.c: GrGrabKey/GrUngrabKey are built on ELKS too (the
+  TINY build left them out; the server side was already there), so sxdesk
+  can take that key as a hotkey whichever window has the focus. Grabs are
+  dropped when their client exits.
+
+diff --git a/src/drivers/kbd_tty.c b/src/drivers/kbd_tty.c
+index 3da63c9..0d9ed49 100644
+--- a/src/drivers/kbd_tty.c
++++ b/src/drivers/kbd_tty.c
+@@ -293,6 +293,8 @@ TTY_Read(MWKEY *kbuf, MWKEYMOD *modifiers, MWSCANCODE *scancode)
+ 			case 'D': mwkey = MWKEY_LEFT;  break;
+ 			case 'F': mwkey = MWKEY_END;   break;
+ 			case 'H': mwkey = MWKEY_HOME;  break;
++			/* SX-ELKS kernel: Windows key or Ctrl+Esc*/
++			case 'W': mwkey = MWKEY_LMETA; break;
+ #if !ELKS
+ 			case '[':
+ 				if (buflen < 4)
+diff --git a/src/nanox/client.c b/src/nanox/client.c
+index 2a98720..98cecb4 100644
+--- a/src/nanox/client.c
++++ b/src/nanox/client.c
+@@ -4667,7 +4667,7 @@ GrStretchArea(GR_DRAW_ID dstid, GR_GC_ID gc,
+ }
+ #endif
+ 
+-#if !MW_FEATURE_TINY
++#if !MW_FEATURE_TINY || ELKS	/* SX-ELKS: key grab for the Start menu key */
+ /**
+  * Grab a key for a specific window.
+  *
+@@ -4741,7 +4741,9 @@ GrUngrabKey(GR_WINDOW_ID id, GR_KEY key)
+ 	req->key = key;
+ 	UNLOCK(&nxGlobalLock);
+ }
++#endif
+ 
++#if !MW_FEATURE_TINY
+ /**
+  * This passes transform data to the mouse input engine. 
+  *
+diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
+index 5cc84fd..c58b6c6 100644
+--- a/src/nanox/srvnet.c
++++ b/src/nanox/srvnet.c
+@@ -1596,7 +1596,7 @@ GrStretchAreaWrapper(void *r)
+ static void
+ GrGrabKeyWrapper(void *r)
+ {
+-#if !MW_FEATURE_TINY
++#if !MW_FEATURE_TINY || ELKS
+ 	nxGrabKeyReq *req = r;
+ 
+ 	if (req->type != GR_GRAB_MAX + 1) {   /* GrGrabKey */
+@@ -2079,7 +2079,7 @@ again:
+ 		}
+ 	}
+ 
+-#if !MW_FEATURE_TINY
++#if !MW_FEATURE_TINY || ELKS
+ 	/* Free key grabs associated with client*/
+ 	for (kp=list_grabbed_keys; kp; kp = nkp) {
+ 		nkp = kp->next;

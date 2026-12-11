@@ -1,0 +1,57 @@
+SX-ELKS: Windows key and Ctrl+Esc send ESC [ W (Start menu key)
+The Windows keys (E0 5B / E0 5C) and the Menu key (E0 5D) are past the end
+of the keymap tables, so they typed whatever byte followed the table. Now
+the Windows keys, and Ctrl+Esc for keyboards that have none, send
+ESC [ W. Nano-X (microwindows patch 0010) turns that into MWKEY_LMETA and
+sxdesk opens the Start menu on it. The Menu key is ignored for now.
+
+diff --git a/elks/arch/i86/drivers/char/kbd-scancode.c b/elks/arch/i86/drivers/char/kbd-scancode.c
+index 1335246..58a2022 100644
+--- a/elks/arch/i86/drivers/char/kbd-scancode.c
++++ b/elks/arch/i86/drivers/char/kbd-scancode.c
+@@ -177,6 +177,14 @@ static void kbd_send_cmd(int);
+  *	with the monstrosity AT keyboards became.
+  */
+ 
++/* SX-ELKS: the Start menu key, ESC [ W (Nano-X turns it into MWKEY_LMETA) */
++static void start_menu_key(void)
++{
++    Console_conin(ESC);
++    Console_conin('[');
++    Console_conin('W');
++}
++
+ static void keyboard_irq(int irq, struct pt_regs *regs)
+ {
+     static int E0Prefix = 0;
+@@ -207,6 +215,17 @@ static void keyboard_irq(int irq, struct pt_regs *regs)
+     keyReleased = code & 0x80;
+     code &= 0x7F;
+ 
++    /*
++     * SX-ELKS: the Windows keys (E0 5B, E0 5C) open the Start menu. They and
++     * the Menu key (E0 5D) are past the end of the keymaps, so they used to
++     * type whatever byte followed the table.
++     */
++    if (E0key && code >= 0x5B && code <= 0x5D) {
++	if (!keyReleased && code != 0x5D)
++	    start_menu_key();
++	return;
++    }
++
+     /*
+      * Three tables and seven steps are used to get from scancode to returned keyboard character:
+      * First, scancode is classified into Status, FnKey, Extended or Simple
+@@ -309,6 +328,12 @@ static void keyboard_irq(int irq, struct pt_regs *regs)
+ 	if (code == SCAN_DEL && ((ModeState & (CTRL|ALT)) == (CTRL|ALT)))
+ 	    ctrl_alt_del();
+ 
++	/* SX-ELKS: Ctrl+Esc opens the Start menu, for keyboards without a Windows key */
++	if (code == 0x01 && (ModeState & (CTRL|ALT)) == CTRL) {
++	    start_menu_key();
++	    return;
++	}
++
+         /* Step 2:
+ 	 * Pick the right keymap determined by ModeState bits:
+ 	 *  8    7   6    5    4    3    2   1   0
