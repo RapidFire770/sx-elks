@@ -1,0 +1,111 @@
+SX-ELKS: Restart stopped in the BIOS after "Pri Master: ... CF 2GB"
+
+Restart still stopped on the Book386 after patch 0014: the AMIBIOS
+printed "WAIT..." and "Pri Master: 20121107 CF 2GB" and then only a
+blinking cursor, even right after a fresh boot.
+
+The protected mode kernel moves the 8259 interrupt controllers to vectors
+0x20-0x2F (0x08-0x0F are CPU exceptions there) and restarts through the
+keyboard controller, which resets only the CPU. The BIOS doesn't program
+the PICs again, so its timer interrupt went to INT 0x20, the BIOS clock
+stopped, and the next drive check (Pri Slave, nothing there) waited for a
+timeout counted in clock ticks, forever. The real mode kernel never moved
+the PICs, which is why it could restart.
+
+- irq-8259.c: initialize_irq() keeps the BIOS's interrupt masks; new
+  pic_bios_restore() puts the PICs back to INT 0x08 and 0x70 with them.
+- reset-ibm.c: hard_reset_now() turns interrupts off first, and the
+  protected mode path calls pic_bios_restore() before the reset.
+
+diff --git a/elks/arch/i86/kernel/irq-8259.c b/elks/arch/i86/kernel/irq-8259.c
+index d327635e..c2d22c84 100644
+--- a/elks/arch/i86/kernel/irq-8259.c
++++ b/elks/arch/i86/kernel/irq-8259.c
+@@ -20,9 +20,15 @@
+  *  Low level interrupt handling for the X86 PC/XT and PC/AT platform
+  */
+ 
++#ifdef CONFIG_286_PMODE
++static unsigned char bios_mask1, bios_mask2;    /* SX-ELKS: see pic_bios_restore */
++#endif
++
+ void initialize_irq(void)
+ {
+ #ifdef CONFIG_286_PMODE
++    bios_mask1 = inb(PIC1_DATA);
++    bios_mask2 = inb(PIC2_DATA);
+     /* In protected mode the BIOS-programmed PIC (IRQ0-7 -> INT 0x08-0x0F) collides
+      * with the CPU exception vectors.  Reprogram the 8259s: IRQ0-15 -> INT 0x20-0x2F. */
+     outb(0x11, PIC1_CMD);       /* ICW1: cascade, edge-triggered, ICW4 to follow */
+@@ -46,6 +52,31 @@ void initialize_irq(void)
+ #endif
+ }
+ 
++#ifdef CONFIG_286_PMODE
++/*
++ * SX-ELKS: put the 8259s back the way the BIOS set them up (IRQ0-7 ->
++ * INT 0x08-0x0F, IRQ8-15 -> INT 0x70-0x77, its masks), just before a
++ * reboot. A reset through the keyboard controller resets only the CPU, and
++ * the Book386 AMIBIOS doesn't program the PICs again: its timer interrupt
++ * then went to INT 0x20, the BIOS clock never ticked, and the restart
++ * stopped for good after "Pri Master: ... CF 2GB" (the next drive check
++ * waits for a timeout counted in clock ticks). Call with interrupts off.
++ */
++void pic_bios_restore(void)
++{
++    outb(0x11, PIC1_CMD);
++    outb(0x11, PIC2_CMD);
++    outb(0x08, PIC1_DATA);
++    outb(0x70, PIC2_DATA);
++    outb(0x04, PIC1_DATA);
++    outb(0x02, PIC2_DATA);
++    outb(0x01, PIC1_DATA);
++    outb(0x01, PIC2_DATA);
++    outb(bios_mask1, PIC1_DATA);
++    outb(bios_mask2, PIC2_DATA);
++}
++#endif
++
+ void enable_irq(unsigned int irq)
+ {
+     unsigned char mask;
+diff --git a/elks/arch/i86/kernel/reset-ibm.c b/elks/arch/i86/kernel/reset-ibm.c
+index 07295887..4f12aee4 100644
+--- a/elks/arch/i86/kernel/reset-ibm.c
++++ b/elks/arch/i86/kernel/reset-ibm.c
+@@ -4,6 +4,7 @@
+ #include <linuxmt/ata.h>
+ #include <arch/system.h>
+ #include <arch/io.h>
++#include <arch/irq.h>
+ 
+ /*
+  * This function gets called by the keyboard interrupt handler.
+@@ -16,6 +17,7 @@ void ctrl_alt_del(void)
+ 
+ void hard_reset_now(void)
+ {
++    clr_irq();              /* SX-ELKS: nothing may interrupt from here on */
+ #ifdef CONFIG_BLK_DEV_ATA_CF
+     ata_reboot_prep();      /* SX-ELKS: or the BIOS hangs reading the CF card */
+ #endif
+@@ -28,6 +30,7 @@ void hard_reset_now(void)
+     int i;
+     unsigned int n;
+ 
++    pic_bios_restore();     /* SX-ELKS: or the BIOS clock stops after the reset */
+     for (i = 0; i < 10; i++) {
+         for (n = 0; n < 0xFFFF && (inb(0x64) & 2); n++)
+             continue;
+diff --git a/elks/include/arch/irq.h b/elks/include/arch/irq.h
+index 1967a220..7c11204b 100644
+--- a/elks/include/arch/irq.h
++++ b/elks/include/arch/irq.h
+@@ -37,6 +37,7 @@ void fpu_trap(int irq, struct pt_regs *regs);
+ 
+ /* irq-8259.c, irq-8018x.c, irq-necv25.c */
+ void initialize_irq(void);
++void pic_bios_restore(void);   /* SX-ELKS: before a reboot (PM) */
+ void enable_irq(unsigned int);
+ void disable_irq(unsigned int irq);
+ int remap_irq(int);

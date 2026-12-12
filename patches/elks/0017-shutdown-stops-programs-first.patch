@@ -1,0 +1,130 @@
+SX-ELKS: Shut Down and Restart stopped at "umount: Device or resource busy"
+
+On the Book386, Shut Down and Restart printed "umount: Device or resource
+busy" and stopped, so only the power switch turned the laptop off.
+
+shutdown only synced and unmounted. Any program still running at that
+moment (a desktop program still closing on a slow 386SX, ktcp, telnetd,
+ftpd, a shell in a Terminal) can keep a file open on a disk or sit in a
+directory on it, and the first failed unmount ended the program.
+
+- First switch init to runlevel 0, so it stops the console login and does
+  not start it again while the disks are unmounted.
+- Then send SIGTERM to every other program, wait up to 5 seconds for them
+  to finish (SIGCONT, which programs ignore, checks whether any are left),
+  and SIGKILL the rest.
+- Unmount everything; if a disk is still busy, wait a second and try
+  again, now naming the mount point ("umount /data: ...").
+- If it still fails, turn off anyway: everything was synced, so this is no
+  worse than the power switch, and the next boot checks the disk.
+- shutdown ignores SIGHUP, SIGINT and SIGTERM itself.
+
+diff --git a/elkscmd/sys_utils/shutdown.c b/elkscmd/sys_utils/shutdown.c
+index b07e5d6..2b27898 100644
+--- a/elkscmd/sys_utils/shutdown.c
++++ b/elkscmd/sys_utils/shutdown.c
+@@ -14,6 +14,9 @@
+ #include <unistd.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <fcntl.h>
++#include <signal.h>
++#include <paths.h>
+ #include <sys/mount.h>
+ #include <linuxmt/limits.h>
+ #include <arch/system.h>
+@@ -28,7 +31,7 @@ static void usage(void)
+     exit(1);
+ }
+ 
+-static int try_unmount(dev_t dev)
++static int try_unmount(dev_t dev, int report)
+ {
+     struct statfs statfs;
+ 
+@@ -36,16 +39,59 @@ static int try_unmount(dev_t dev)
+         return 0;
+     }
+     if (umount(statfs.f_mntonname)) {
+-        perror("umount");
++        if (report) {
++            errmsg("umount ");
++            perror(statfs.f_mntonname);
++        }
+         return 1;
+     }
+     return 0;
+ }
+ 
++static int unmount_all(int report)
++{
++    int i, failed = 0;
++
++    sync();
++    for (i = NR_SUPER - 1; i >= 0; --i)
++        failed |= try_unmount(i, report);
++    return failed;
++}
++
++/*
++ * SX-ELKS: a program still running (a desktop program that hasn't
++ * finished closing, ktcp, telnetd, a shell in a Terminal) can hold a file
++ * open or sit in a directory, and the unmount then fails with "Device or
++ * resource busy". Do what a real shutdown does: stop the logins, then ask
++ * every other program to stop, and kill those that don't.
++ */
++static void stop_programs(void)
++{
++    int fd, i;
++
++    /* runlevel 0: init stops the console login and starts nothing new */
++    fd = open(_PATH_INITLVL, O_CREAT | O_TRUNC | O_WRONLY, 0644);
++    if (fd >= 0) {
++        write(fd, "0", 1);
++        close(fd);
++        kill(1, SIGHUP);
++    }
++
++    if (kill(-1, SIGTERM) < 0)
++        return;                         /* nothing else is running */
++    for (i = 0; i < 10; i++) {          /* give them up to 5 seconds */
++        usleep(500000L);
++        if (kill(-1, SIGCONT) < 0)      /* SIGCONT is ignored: just a check */
++            return;
++    }
++    kill(-1, SIGKILL);
++    sleep(1);
++}
++
+ int main(int argc, char **argv)
+ {
+     char *p, *progname;
+-    int i, how;
++    int how;
+ 
+     if ((progname = strrchr(argv[0], '/')) != NULL)
+         progname++;
+@@ -74,10 +120,20 @@ int main(int argc, char **argv)
+ 	}
+     if (argc > 1) usage();
+ 
++    signal(SIGHUP, SIG_IGN);
++    signal(SIGINT, SIG_IGN);
++    signal(SIGTERM, SIG_IGN);
+     sync();
+-    for (i = NR_SUPER - 1; i >= 0; --i) {
+-        if (try_unmount(i) && !f_flag)
+-            return 1;               /* stop on failed unmount unless -f specified */
++    stop_programs();
++    if (unmount_all(0)) {
++        sleep(1);                   /* a program may still be closing */
++        if (unmount_all(1)) {
++            /* everything is written to disk by now (sync), so going on is
++             * no worse than the power switch, and the next boot checks
++             * the disk */
++            if (!f_flag)
++                errmsg("Some disks are still in use. Turning off anyway.\n");
++        }
+     }
+     sleep(2);
+     if (reboot(0, 0, how)) {

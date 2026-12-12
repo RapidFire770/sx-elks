@@ -1,0 +1,56 @@
+SX-ELKS: a window's drawing went over its own dialogs and menus
+
+In Files, right-click a file and pick Delete: when the menu closed, the
+file list was painted again over the new "Delete" dialog, and only a strip
+of the dialog's title bar was left on screen.
+
+ELKS Nano-X uses the small clipping code (DYNAMICREGIONS 0, srvclip1.c).
+It leaves out the windows on top (earlier siblings of the window and of
+its parents) but not the window's own children, so anything a program
+drew in its main window went over the menus and dialogs it opened inside
+it. srvclip2.c (the full version) leaves the children out too, unless the
+GC asks to draw over them (GR_MODE_EXCLUDECHILDREN). Do the same here.
+
+diff --git a/src/nanox/srvclip1.c b/src/nanox/srvclip1.c
+index ff4bae3..2a3e6b7 100644
+--- a/src/nanox/srvclip1.c
++++ b/src/nanox/srvclip1.c
+@@ -150,6 +150,38 @@ if(pwp == rootwp)
+ break;
+ 	}
+ 
++	/*
++	 * SX-ELKS: and leave out the window's own children (menus, dialogs),
++	 * as srvclip2.c does. Without this, a window repainting itself drew
++	 * over its open dialog: in Files, right-click > Delete left only a
++	 * strip of the "Delete" dialog's title bar over the file list.
++	 * (The root window's children were left out above.)
++	 */
++	if (clipwp != rootwp && !(flags & GR_MODE_EXCLUDECHILDREN)) {
++		for (sibwp = clipwp->children; sibwp && !toomany; sibwp = sibwp->siblings) {
++			if (!sibwp->realized || !sibwp->output)
++				continue;
++
++			bs = sibwp->bordersize;
++			minx = sibwp->x - bs;
++			miny = sibwp->y - bs;
++			maxx = sibwp->x + sibwp->width + bs - 1;
++			maxy = sibwp->y + sibwp->height + bs - 1;
++
++			newcount = count;
++			for (i = 0; i < count; i++) {
++				if (newcount > MAX_CLIPRECTS - 3) {
++					toomany = GR_TRUE;
++					break;
++				}
++				newcount += GsSplitClipRect(&cliprects[i],
++					&cliprects[newcount],
++					minx, miny, maxx, maxy);
++			}
++			count = newcount;
++		}
++	}
++
+ 	if (toomany) {
+ 		GsError(GR_ERROR_TOO_MUCH_CLIPPING, wp->id);
+ 		clip->x = 0;
