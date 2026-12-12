@@ -63,6 +63,9 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
 
 ## Layout
 
+Working on SX-ELKS? Read [AGENTS.md](AGENTS.md) first: toolchain, testing,
+hardware facts, pitfalls and the project's rules.
+
 | Path | What |
 | --- | --- |
 | `versions.env` | upstream ELKS and Microwindows commits |
