@@ -99,6 +99,7 @@ struct mitem {
 
 static const struct mitem programs_menu[] = {
 	{ "Files",        ic_files16,    A_RUN,   0, "sxfiles" },
+	{ "Store",        ic_store16,    A_RUN,   0, "sxstore" },
 	{ "Terminal",     ic_terminal16, A_RUN,   0, "nxterm" },
 	{ "Text Editor",  ic_editor16,   A_RUN,   0, "nxedit" },
 	{ "Calculator",   ic_calc16,     A_RUN,   0, "nxcalc" },
@@ -194,6 +195,7 @@ static const struct dicon desk_icons[] = {
 	{ "Calculator",   ic_calc32,     A_RUN,   "nxcalc" },
 	{ "Image Viewer", ic_image32,    A_IMAGE, NULL },
 	{ "Minesweeper",  ic_mine32,     A_RUN,   "nxmine" },
+	{ "Store",        ic_store32,    A_RUN,   "sxstore" },
 };
 #define NDICONS		NITEMS(desk_icons)
 
@@ -806,6 +808,7 @@ static const struct {
 } title_icons[] = {
 	{ "Terminal",    ic_terminal16 },
 	{ "Files",       ic_files16 },
+	{ "Store",       ic_store16 },
 	{ "Text Editor", ic_editor16 },
 	{ "Calculator",  ic_calc16 },
 	{ "Clock",       ic_clock16 },

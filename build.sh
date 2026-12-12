@@ -122,6 +122,13 @@ done
 
 # overlay/ and the shutdown wrapper go in after the stock programs
 export SX_POST_INSTALL="$top/tools/post-install.sh"
+# sample packages for the software store, packed as sx-elks-store.tar.gz
+rm -rf "$out/store" "$out/sx-elks-store.tar.gz"
+export SX_STORE_OUT="$out/store"
 make -C image hd64mbr-minix
 cp image/hd64mbr-minix.img "$out/$image_name"
 sha256sum "$out/$image_name"
+if [ -d "$out/store" ]; then
+    tar -C "$out" -czf "$out/sx-elks-store.tar.gz" store
+    ls -l "$out/store"
+fi

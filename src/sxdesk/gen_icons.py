@@ -494,6 +494,48 @@ def text16():
     return i
 
 
+# ---------- Store (sxstore) ----------
+
+def store32():
+    """a parcel with a green arrow coming down into it"""
+    i = Icon(32)
+    i.poly('y', [(3, 14), (28, 14), (28, 29), (3, 29)], outline='k')
+    i.poly('o', [(3, 14), (7, 9), (24, 9), (28, 14)], outline='k')
+    i.line('w', 4, 15, 27, 15)
+    i.line('o', 4, 28, 27, 28)
+    i.fill('o', 14, 16, 17, 27)            # tape
+    i.fill('l', 6, 22, 11, 26)             # label
+    i.box('k', 6, 22, 11, 26)
+    i.fill('G', 13, 1, 18, 8)              # arrow shaft
+    i.poly('G', [(9, 8), (22, 8), (15, 15), (16, 15)])
+    i.line('g', 18, 1, 18, 8)
+    i.line('k', 12, 0, 19, 0)
+    i.line('k', 12, 0, 12, 7)
+    i.line('k', 19, 0, 19, 7)
+    i.line('k', 8, 8, 12, 8)
+    i.line('k', 19, 8, 23, 8)
+    i.line('k', 8, 8, 15, 15)
+    i.line('k', 23, 8, 16, 15)
+    return i
+
+
+def store16():
+    i = Icon(16)
+    i.poly('y', [(1, 7), (14, 7), (14, 15), (1, 15)], outline='k')
+    i.poly('o', [(1, 7), (3, 5), (12, 5), (14, 7)], outline='k')
+    i.fill('o', 7, 8, 8, 14)
+    i.fill('G', 6, 0, 9, 4)
+    i.poly('G', [(4, 4), (11, 4), (8, 7), (7, 7)])
+    i.line('k', 5, 0, 10, 0)
+    i.line('k', 5, 0, 5, 3)
+    i.line('k', 10, 0, 10, 3)
+    i.line('k', 3, 4, 5, 4)
+    i.line('k', 10, 4, 12, 4)
+    i.line('k', 3, 4, 7, 8)
+    i.line('k', 12, 4, 8, 8)
+    return i
+
+
 # file manager icons go to fileicons.h, not icons.h
 FILE_ICONS = [
     ('folder16', folder16), ('upfolder16', upfolder16), ('doc16', doc16),
@@ -513,6 +555,7 @@ ICONS = [
     ('app16', app16), ('run16', run16),
     ('desktop16', desktop16), ('colors16', colors16),
     ('files32', files32), ('files16', files16),
+    ('store32', store32), ('store16', store16),
 ]
 
 

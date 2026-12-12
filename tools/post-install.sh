@@ -48,5 +48,29 @@ if [ -f "$root/bin/ttypong" ]; then
     rm -rf "$pkg"
 fi
 
+# sample packages for the software store (tools/store-server.py serves
+# them): build.sh sets SX_STORE_OUT, and CI publishes the folder as
+# sx-elks-store.tar.gz. Text-mode programs from the image, so the Store has
+# something to install.
+storepkg() {    # storepkg PROGRAM ID NAME ABOUT
+    [ -f "$root/bin/$1" ] || return 0
+    pkg=$(mktemp -d)
+    mkdir "$pkg/bin"
+    cp "$root/bin/$1" "$pkg/bin/$2"
+    printf 'id=%s\nname=%s\nversion=1.0\nrun=%s\nterm=yes\nabout=%s\n' \
+        "$2" "$3" "$2" "$4" > "$pkg/app.txt"
+    "$top/tools/mkpkg.sh" "$pkg" "$SX_STORE_OUT/$2.tar"
+    rm -rf "$pkg"
+}
+if [ -n "${SX_STORE_OUT:-}" ]; then
+    mkdir -p "$SX_STORE_OUT"
+    storepkg ttypong pong "Pong" "The text-mode Pong game"
+    storepkg sl sl "Steam Locomotive" "A train runs across the screen"
+    storepkg matrix matrix "Matrix" "Green letters falling down the screen"
+    storepkg invaders invaders "Invaders" "Shoot the invaders before they land"
+    storepkg ttyclock ttyclock "Big Clock" "A big digital clock for the Terminal"
+    storepkg tetris tetris "Text Tetris" "Tetris in a Terminal"
+fi
+
 # the desktop autostart and the login hint are in /etc/profile
 # (patches/elks/0004-boot-to-desktop-and-tmp-ramdisk.patch)

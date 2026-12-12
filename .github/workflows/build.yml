@@ -60,3 +60,7 @@ jobs:
           gh release view nightly >/dev/null 2>&1 ||
             gh release create nightly --prerelease --title "SX-ELKS nightly" --notes "Latest build of main."
           gh release upload nightly out/${{ matrix.image }} --clobber
+          # sample packages for the software store (the same for both kernels)
+          if [ "${{ matrix.variant }}" = pm ]; then
+            gh release upload nightly out/sx-elks-store.tar.gz --clobber
+          fi
