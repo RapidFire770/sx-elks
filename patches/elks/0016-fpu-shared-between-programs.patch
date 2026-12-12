@@ -1,0 +1,293 @@
+SX-ELKS: share the 287/387 math coprocessor between programs
+
+ELKS kept no coprocessor state for each program, so two programs using
+the 387 at once spoiled each other's numbers. This saves it lazily, the
+way Linux did on the 386:
+
+- arch/i86/kernel/fpu.c (new): fpu_init() looks for a coprocessor on a
+  286 or later (FNINIT, then status 0 and control word 0x037F, with EM
+  and TS cleared for the test and put back if there is none), sets MP
+  and prints "Math coprocessor found, shared between programs".
+  The coprocessor belongs to one task. Switching to any other task sets
+  TS, so that task's first coprocessor instruction raises exception 7
+  (INT 7, real and protected mode alike). fpu_trap() then saves the
+  owner's state (FNSAVE, 94 bytes) and loads the new task's (FRSTOR),
+  or starts it fresh with FNINIT, using a 94-byte area from the kernel
+  heap. The area is freed when the task exits or execs. Programs that
+  never use the 387 cost nothing. Without a coprocessor nothing changes.
+- irq.c/irq.h: INT 7 goes to fpu_trap (index IDX_FPU 20) when one was
+  found. sched.c calls fpu_switch() before each task switch; exit.c and
+  exec.c call fpu_release().
+- The Fractal program (src/sxdesk/sxfract.c) uses it.
+
+diff --git a/elks/arch/i86/kernel/Makefile b/elks/arch/i86/kernel/Makefile
+index a8b0fc2..cd6590e 100644
+--- a/elks/arch/i86/kernel/Makefile
++++ b/elks/arch/i86/kernel/Makefile
+@@ -39,7 +39,7 @@ OBJS  = strace.o irq.o irqtab.o process.o \
+ 		entry.o signal.o timer.o softirq.o
+ 
+ ifeq ($(CONFIG_ARCH_IBMPC), y)
+-OBJS += irq-8259.o reset-ibm.o timer-8254.o divzero.o nmi.o
++OBJS += irq-8259.o reset-ibm.o timer-8254.o divzero.o nmi.o fpu.o
+ endif
+ 
+ ifeq ($(CONFIG_ARCH_PC98), y)
+diff --git a/elks/arch/i86/kernel/fpu.c b/elks/arch/i86/kernel/fpu.c
+new file mode 100644
+index 0000000..21ab53e
+--- /dev/null
++++ b/elks/arch/i86/kernel/fpu.c
+@@ -0,0 +1,154 @@
++/*
++ * SX-ELKS: share a 287/387 math coprocessor between programs.
++ *
++ * ELKS saved no coprocessor state on a task switch, so two programs using
++ * the 387 would spoil each other's numbers. This does it lazily, as Linux
++ * did on the 386: the coprocessor belongs to one task (fpu_owner). When
++ * another task is switched in, the TS bit of the machine status word is
++ * set, so that task's first coprocessor instruction raises exception 7
++ * (device not available, in real and protected mode alike on a 286 or
++ * later). The handler saves the owner's state (FNSAVE, 94 bytes) and loads
++ * the new task's (FRSTOR), or starts it fresh (FNINIT) the first time.
++ * Programs that never use the 387 cost nothing; one that does gets a
++ * 94-byte save area from the kernel heap until it exits or execs.
++ *
++ * The coprocessor instructions are written as bytes: the kernel is
++ * assembled for the 8086.
++ */
++#include <linuxmt/config.h>
++#include <linuxmt/kernel.h>
++#include <linuxmt/sched.h>
++#include <linuxmt/heap.h>
++#include <linuxmt/signal.h>
++#include <arch/irq.h>
++
++#define FPU_SAVE        94      /* FNSAVE area, 16-bit format */
++#define FPU_TASKS       32      /* task slots (bootopts task= may be > MAX_TASKS) */
++
++static unsigned char fpu_present;
++static struct task_struct *fpu_owner;
++static unsigned char *fpu_area[FPU_TASKS];
++
++static void clts(void)
++{
++    __asm__ volatile (".byte 0x0f,0x06");                       /* clts */
++}
++
++static unsigned int smsw(void)
++{
++    unsigned int msw;
++
++    __asm__ volatile (".byte 0x0f,0x01,0xe0" : "=a" (msw));     /* smsw %ax */
++    return msw;
++}
++
++static void lmsw(unsigned int msw)
++{
++    __asm__ volatile (".byte 0x0f,0x01,0xf0" : : "a" (msw));    /* lmsw %ax */
++}
++
++static void set_ts(void)
++{
++    lmsw(smsw() | 8);           /* TS: the next coprocessor instruction traps */
++}
++
++static void fnsave(unsigned char *p)
++{
++    __asm__ volatile (".byte 0xdd,0x37\n\t.byte 0x9b" : : "b" (p) : "memory");
++}
++
++static void frstor(unsigned char *p)
++{
++    __asm__ volatile (".byte 0xdd,0x27\n\t.byte 0x9b" : : "b" (p) : "memory");
++}
++
++static void fninit(void)
++{
++    __asm__ volatile (".byte 0xdb,0xe3" : : : "memory");
++}
++
++/*
++ * Is there a coprocessor: with EM and TS clear (a BIOS may set EM when it
++ * found none), FNINIT leaves status 0 and control 0x037F. If so, set MP so
++ * that WAIT traps along with the coprocessor instructions while TS is set.
++ */
++int fpu_init(void)
++{
++    unsigned int sw = 0x5a5a, cw = 0x5a5a, msw;
++
++    if (arch_cpu < CPU_80286)   /* no TS bit to share it with */
++        return 0;
++    msw = smsw();
++    lmsw(msw & ~0x0c);          /* EM and TS off to try it */
++    fninit();
++    __asm__ volatile (".byte 0xdd,0x3f" : : "b" (&sw) : "memory");    /* fnstsw (%bx) */
++    if ((sw & 0xff) == 0)
++        __asm__ volatile (".byte 0xd9,0x3f" : : "b" (&cw) : "memory"); /* fnstcw (%bx) */
++    if ((sw & 0xff) != 0 || (cw & 0x103f) != 0x003f) {
++        lmsw(msw);              /* none: leave it as the BIOS had it */
++        return 0;
++    }
++    lmsw((msw | 2) & ~0x0c);    /* MP on, EM and TS off */
++    fpu_present = 1;
++    printk("Math coprocessor found, shared between programs\n");
++    return 1;
++}
++
++/* exception 7: the current task wants the coprocessor */
++void fpu_trap(int irq, struct pt_regs *regs)
++{
++    int i = current - task;
++    unsigned char *a;
++
++    clts();
++    if (fpu_owner == current)
++        return;
++    if (fpu_owner) {
++        a = fpu_area[fpu_owner - task];
++        if (a)
++            fnsave(a);          /* FNSAVE also leaves the chip initialized */
++    }
++    fpu_owner = current;
++    a = fpu_area[i];
++    if (a) {
++        frstor(a);
++        return;
++    }
++    a = i < FPU_TASKS ? heap_alloc(FPU_SAVE, HEAP_TAG_DRVR) : NULL;
++    if (!a) {                   /* can't keep its numbers safe: stop it */
++        fpu_owner = NULL;
++        printk("No memory to save the coprocessor for pid %d\n", current->pid);
++        sys_kill(current->pid, SIGKILL);
++        return;
++    }
++    fpu_area[i] = a;
++    fninit();
++}
++
++/* switching to next: it may use the coprocessor only if it owns it */
++void fpu_switch(struct task_struct *next)
++{
++    if (!fpu_present)
++        return;
++    if (next == fpu_owner)
++        clts();
++    else
++        set_ts();
++}
++
++/* the task exits or runs a new program: its coprocessor state goes */
++void fpu_release(struct task_struct *t)
++{
++    int i = t - task;
++
++    if (!fpu_present)
++        return;
++    if (fpu_owner == t)
++        fpu_owner = NULL;
++    if (t == current)           /* exec: the new program's first use traps */
++        set_ts();
++    if (i < FPU_TASKS && fpu_area[i]) {
++        heap_free(fpu_area[i]);
++        fpu_area[i] = NULL;
++    }
++}
+diff --git a/elks/arch/i86/kernel/irq.c b/elks/arch/i86/kernel/irq.c
+index 1e29540..afc84cd 100644
+--- a/elks/arch/i86/kernel/irq.c
++++ b/elks/arch/i86/kernel/irq.c
+@@ -140,6 +140,14 @@ void INITPROC irq_init(void)
+     int_handler_add(IDX_NMI, 0x02, _irqit);
+ #endif
+ 
++#ifdef CONFIG_ARCH_IBMPC
++    /* SX-ELKS: a 287/387, shared between programs (fpu.c) */
++    if (fpu_init()) {
++        irq_action[IDX_FPU] = fpu_trap;         /* INT 7 coprocessor not available */
++        int_handler_add(IDX_FPU, 0x07, _irqit);
++    }
++#endif
++
+ #if defined(CONFIG_ARCH_NECV25)
+     irq_action[IDX_NECV25_IBRK] = ibrk_handler;     /* INT 0x13 IO Break  */
+     int_handler_add(IDX_NECV25_IBRK, 0x13, _irqit);
+diff --git a/elks/fs/exec.c b/elks/fs/exec.c
+index 75df184..bb18df0 100644
+--- a/elks/fs/exec.c
++++ b/elks/fs/exec.c
+@@ -603,6 +603,7 @@ static void FARPROC finalize_exec(struct inode *inode, segment_s *seg_code,
+         currentp->sig.action[i].sa_dispose = SIGDISP_DFL;
+     } while (++i < NSIG);
+     currentp->sig.handler = (__kern_sighandler_t)NULL;
++    fpu_release(currentp);      /* SX-ELKS: a new program starts with a fresh 387 */
+ 
+     /* Close required files */
+     i = 0;
+diff --git a/elks/include/arch/irq.h b/elks/include/arch/irq.h
+index 086d54b..1967a22 100644
+--- a/elks/include/arch/irq.h
++++ b/elks/include/arch/irq.h
+@@ -7,7 +7,8 @@
+ #define IDX_DIVZERO     17
+ #define IDX_NMI         18
+ #define IDX_NECV25_IBRK 19      /* NEC V25 specific IO Break Exception */
+-#define NR_IRQS         20      /* = # IRQs plus special indexes above */
++#define IDX_FPU         20      /* SX-ELKS: INT 7 coprocessor not available */
++#define NR_IRQS         21      /* = # IRQs plus special indexes above */
+ 
+ #define INT_GENERIC  0  // use the generic interrupt handler (aka '_irqit')
+ #define INT_SPECIFIC 1  // use a specific interrupt handler
+@@ -31,6 +32,8 @@ void idle_halt(void);
+ void div0_handler(int irq, struct pt_regs *regs);
+ void nmi_handler(int irq, struct pt_regs *regs);
+ void ibrk_handler(int irq, struct pt_regs *regs); /* NEC V25 specific IO Break handler */
++int fpu_init(void);                                 /* SX-ELKS: fpu.c */
++void fpu_trap(int irq, struct pt_regs *regs);
+ 
+ /* irq-8259.c, irq-8018x.c, irq-necv25.c */
+ void initialize_irq(void);
+diff --git a/elks/include/linuxmt/sched.h b/elks/include/linuxmt/sched.h
+index b54721d..706be8d 100644
+--- a/elks/include/linuxmt/sched.h
++++ b/elks/include/linuxmt/sched.h
+@@ -173,6 +173,15 @@ extern unsigned int get_ustack(struct task_struct *,int);
+ extern void put_ustack(register struct task_struct *,int,int);
+ 
+ extern void tswitch(void);
++
++/* SX-ELKS: the 287/387 shared between programs (arch/i86/kernel/fpu.c) */
++#ifdef CONFIG_ARCH_IBMPC
++void fpu_switch(struct task_struct *next);
++void fpu_release(struct task_struct *t);
++#else
++#define fpu_switch(next)
++#define fpu_release(t)
++#endif
+ extern short *getsp(void);
+ extern int run_init_process(const char *cmd);
+ extern int run_init_process_sptr(const char *cmd, char *sptr, int slen);
+diff --git a/elks/kernel/exit.c b/elks/kernel/exit.c
+index 12a7f2c..1be8bac 100644
+--- a/elks/kernel/exit.c
++++ b/elks/kernel/exit.c
+@@ -140,6 +140,7 @@ void do_exit(int status)
+ 
+     /* Let go of the process */
+     current->state = TASK_EXITING;
++    fpu_release(current);       /* SX-ELKS: its coprocessor save area */
+     cancel_alarm(find_alarm(current));
+     for (i = 0; i < MAX_SEGS; i++) {
+         if (current->mm[i])
+diff --git a/elks/kernel/sched.c b/elks/kernel/sched.c
+index 2582c44..b28aa76 100644
+--- a/elks/kernel/sched.c
++++ b/elks/kernel/sched.c
+@@ -120,6 +120,7 @@ void schedule(void)
+         previous = prev;
+         current = next;
+         debug_sched("sched: %P\n");
++        fpu_switch(next);   /* SX-ELKS: the coprocessor traps unless next owns it */
+         tswitch();  /* Won't return for a new task */
+ 
+         if (timeout) {

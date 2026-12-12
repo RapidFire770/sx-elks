@@ -211,6 +211,15 @@ desktop, `nxdsktop`, is still on the card.
 
 - `fputest`: checks whether a 287/387 coprocessor is present and gives
   correct results. Run `fputest` from the shell; it prints PASS or FAIL.
+- The kernel shares a 287/387 between programs (`patches/elks/0016`): it
+  keeps each program's coprocessor state and swaps it in when that
+  program next uses the coprocessor, so several can use it at once. At
+  boot `dmesg` shows "Math coprocessor found, shared between programs".
+- Fractal (`sxfract`, Start > Programs): draws the Mandelbrot set and
+  shows how long it took. The 387 and Software buttons draw it again
+  with the coprocessor or with the compiler's software floating point,
+  to compare them. Click to zoom in, right-click to zoom out; a click
+  while it draws stops it.
 
 - `nicinfo`: finds the RTL8019AS network chip and prints its I/O port, IRQ
   and MAC address, plus the `ne0=` line for `/bootopts`. Warns if the IRQ

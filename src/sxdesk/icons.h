@@ -849,6 +849,58 @@ static const char ic_app32[] =
 	"................................"
 	"................................";
 
+static const char ic_fract32[] =
+	"................................"
+	"................................"
+	"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+	"kBBBBtttCCCCCCCCCgggGMyGggCCtttk"
+	"kBBBBttCCCCCCCCCgggGGRMogggCCttk"
+	"kBBBttCCCCCCCCCgggGGoMkRGgggCCtk"
+	"kBBBtCCCCCCCCCgggGyyMkkMyGGgCCCk"
+	"kBBBtCCCCCCCggggGooRMkkMRyyGgCCk"
+	"kBBtCCCCCCCgggGGokMkkkkkMrrMGCCk"
+	"kBBCCCCCCCggGGGyRkkkkkkkkkkMGgCk"
+	"kBBCCCCCggyGGGyokkkkkkkkkkkRygCk"
+	"kBtCCCggGyRoMooRkkkkkkkkkkkMrgCk"
+	"kBCCgggGGoMMMMrMkkkkkkkkkkkkogCk"
+	"kBCgggGGyoMkkkkMkkkkkkkkkkkkyggk"
+	"kBgggGyoMMkkkkkkkkkkkkkkkkkMGggk"
+	"kBGyroRMMkkkkkkkkkkkkkkkkkkRGggk"
+	"kBGyroRMMkkkkkkkkkkkkkkkkkkRGggk"
+	"kBgggGyoMMkkkkkkkkkkkkkkkkkMGggk"
+	"kBCgggGGyoMkkkkMkkkkkkkkkkkkyggk"
+	"kBCCgggGGoMMMMrMkkkkkkkkkkkkogCk"
+	"kBtCCCggGyRoMooRkkkkkkkkkkkMrgCk"
+	"kBBCCCCCggyGGGyokkkkkkkkkkkRygCk"
+	"kBBCCCCCCCggGGGyRkkkkkkkkkkMGgCk"
+	"kBBtCCCCCCCgggGGokMkkkkkMrrMGCCk"
+	"kBBBtCCCCCCCggggGooRMkkMRyyGgCCk"
+	"kBBBtCCCCCCCCCgggGyyMkkMyGGgCCCk"
+	"kBBBttCCCCCCCCCgggGGoMkRGgggCCtk"
+	"kBBBBttCCCCCCCCCgggGGRMogggCCttk"
+	"kBBBBtttCCCCCCCCCgggGMyGggCCtttk"
+	"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+	"................................"
+	"................................";
+
+static const char ic_fract16[] =
+	"................"
+	"kkkkkkkkkkkkkkkk"
+	"kBBtCCCCggorgCtk"
+	"kBtCCCCggykkGgCk"
+	"kBCCCCgGMkkkroCk"
+	"kBCCgyGyMkkkkogk"
+	"kBggGMkMkkkkkMgk"
+	"kBgyMkkkkkkkkRgk"
+	"kBgyMkkkkkkkkRgk"
+	"kBggGMkMkkkkkMgk"
+	"kBCCgyGyMkkkkogk"
+	"kBCCCCgGMkkkroCk"
+	"kBtCCCCggykkGgCk"
+	"kBBtCCCCggorgCtk"
+	"kkkkkkkkkkkkkkkk"
+	"................";
+
 /* Start menu banner, 16 pixels wide, text reads bottom to top */
 #define BANNER_H 73
 static const unsigned short banner_bits[BANNER_H] = {

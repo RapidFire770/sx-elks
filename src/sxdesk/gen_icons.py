@@ -610,6 +610,26 @@ def tetris32():
     return i
 
 
+def fract(size):
+    """a small Mandelbrot set in a black frame (the Fractal program)"""
+    i = Icon(size)
+    m = 1 if size == 16 else 2
+    i.box('k', 0, m, size - 1, size - 1 - m)
+    cols = 'bBtCgGyoRrM'
+    w, h = size - 2, size - 2 - 2 * m
+    for y in range(h):
+        for x in range(w):
+            cr = -2.1 + 2.8 * (x + 0.5) / w
+            ci = -1.1 + 2.2 * (y + 0.5) / h
+            zr = zi = 0.0
+            n = 0
+            while n < 24 and zr * zr + zi * zi <= 4:
+                zr, zi = zr * zr - zi * zi + cr, 2 * zr * zi + ci
+                n += 1
+            i.px('k' if n >= 24 else cols[min(n, len(cols) - 1)], x + 1, y + 1 + m)
+    return i
+
+
 def app32():
     """a plain program window, for programs without their own icon"""
     i = Icon(32)
@@ -648,6 +668,7 @@ ICONS = [
     ('trash32', trash32), ('trash16', trash16),
     ('clock32', clock32), ('world32', world32), ('tetris32', tetris32),
     ('app32', app32),
+    ('fract32', lambda: fract(32)), ('fract16', lambda: fract(16)),
 ]
 
 
