@@ -1,0 +1,2142 @@
+/*
+ * sxfiles - Files, the SX-ELKS file manager.
+ *
+ * A window with a menu bar (File, Edit, View), an Up button and the path
+ * of the folder, a row of tabs, and the folder's contents as a list
+ * (icon, name, size). View > Two Panes shows two folders side by side
+ * (off at start, as Josh asked); each tab remembers both folders.
+ *
+ * Mouse: click selects, double-click opens (a folder opens in place, a
+ * text file in the Text Editor, a .jpg in the Image Viewer, a program
+ * runs). Right-click a file, a folder, the empty part of the list or a
+ * tab for a menu. The wheel scrolls. Click a tab to switch, "+" for a
+ * new tab.
+ *
+ * Keys: Up/Down/PgUp/PgDn/Home/End move, Enter opens, Backspace goes up,
+ * Delete deletes, F2 renames, F5 refreshes, Tab switches panes,
+ * Ctrl+C/X/V copy, cut and paste, Ctrl+T new tab, Ctrl+W close tab,
+ * Ctrl+L (or a click on the path) goes to a folder you type, a letter
+ * jumps to the next name starting with it. (The ELKS keyboard driver has
+ * no F-keys or PgUp/PgDn; those are in the menus too.)
+ *
+ * View > Two Panes is saved in /etc/sxfiles.panes.
+ *
+ * Copy and Move work on files and whole folders. Delete asks first.
+ *
+ *   sxfiles [folder]
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <errno.h>
+#include <time.h>
+#include <sys/types.h>
+#include <sys/stat.h>
+#include "nano-X.h"
+#include "fileicons.h"
+
+#ifndef BINDIR
+#define BINDIR		"/bin/"
+#endif
+
+#define C_BLACK		GR_RGB(0, 0, 0)
+#define C_DKGRAY	GR_RGB(128, 128, 128)
+#define C_FACE		GR_RGB(192, 192, 192)
+#define C_WHITE		GR_RGB(255, 255, 255)
+#define C_NAVY		GR_RGB(0, 0, 128)
+
+#define PANES_FILE	"/etc/sxfiles.panes"	/* "on": two panes at start */
+
+/* layout */
+#define WIN_W0		520
+#define WIN_H0		340
+#define MBAR_H		20
+#define TOOL_Y		MBAR_H
+#define TOOL_H		26
+#define TAB_Y		(TOOL_Y + TOOL_H)
+#define TAB_H		20
+#define LIST_Y		(TAB_Y + TAB_H)
+#define HEAD_H		16		/* column heads, or the folder in two panes */
+#define ROW_H		17
+#define STAT_H		18
+#define SB_W		16		/* scroll bar */
+#define UP_X		4
+#define UP_W		24
+#define SIZE_W		70		/* size column */
+
+#define PATHLEN		96
+#define NAMELEN		32
+#define MAXENT		256
+#define MAXTABS		6
+#define TABMAX_W	110
+
+struct ent {
+	char name[NAMELEN];
+	long size;
+	unsigned short mode;
+	unsigned char cut;		/* name too long, shown cut short */
+};
+
+struct pane {
+	char path[PATHLEN];
+	struct ent *e;
+	int n, sel, top;
+	int full;			/* more than MAXENT: some not shown */
+	int x, w;			/* on screen */
+};
+
+struct tab {
+	char path[2][PATHLEN];
+	int sel[2], top[2];
+	int act;			/* the active pane */
+};
+
+static struct ent ents[2][MAXENT];
+static struct pane panes[2];
+static struct tab tabs[MAXTABS];
+static int ntabs, cur;			/* tabs, the one shown */
+static int act;				/* active pane */
+static int two;				/* two panes shown */
+static int win_w = WIN_W0, win_h = WIN_H0;
+
+static GR_WINDOW_ID win, menu, dlg;
+static GR_GC_ID gc, gcb;
+static int font_h = 13;
+
+/* the file clipboard: a path, and whether it was cut */
+static char clip[PATHLEN];
+static int clip_cut;
+
+/* double-click */
+static GR_TIMEOUT last_time;
+static int last_pane = -1, last_row = -1;
+
+/* scroll bar thumb drag */
+static int drag_pane = -1, drag_dy;
+
+static char status_msg[64];
+
+/* ---------- drawing helpers ---------- */
+
+static const char art_keys[16] = "kbgtrmoldBGCRMyw";
+static const GR_COLOR art_cols[16] = {
+	GR_RGB(0, 0, 0), GR_RGB(0, 0, 128), GR_RGB(0, 128, 0), GR_RGB(0, 128, 128),
+	GR_RGB(128, 0, 0), GR_RGB(128, 0, 128), GR_RGB(128, 64, 0), GR_RGB(192, 192, 192),
+	GR_RGB(128, 128, 128), GR_RGB(0, 0, 255), GR_RGB(0, 255, 0), GR_RGB(0, 255, 255),
+	GR_RGB(255, 0, 0), GR_RGB(255, 0, 255), GR_RGB(255, 255, 0), GR_RGB(255, 255, 255),
+};
+static signed char lut[128];
+
+static void init_lut(void)
+{
+	int i;
+
+	memset(lut, -1, sizeof(lut));
+	for (i = 0; i < 16; i++)
+		lut[(int)art_keys[i]] = i;
+}
+
+/* draw 16x16 art at x,y; '.' stays transparent */
+static void draw_art(int x, int y, const char *art)
+{
+	GR_BITMAP bits[16];
+	unsigned int seen = 0;
+	int c, i, px, py;
+
+	for (i = 0; i < 256; i++) {
+		c = lut[art[i] & 0x7f];
+		if (c >= 0)
+			seen |= 1U << c;
+	}
+	for (c = 0; c < 16; c++) {
+		if (!(seen & (1U << c)))
+			continue;
+		memset(bits, 0, sizeof(bits));
+		for (py = 0, i = 0; py < 16; py++)
+			for (px = 0; px < 16; px++, i++)
+				if (lut[art[i] & 0x7f] == c)
+					bits[py] |= 0x8000 >> px;
+		GrSetGCForeground(gcb, art_cols[c]);
+		GrBitmap(win, gcb, x, y, 16, 16, bits);
+	}
+}
+
+static void fill(GR_WINDOW_ID w, GR_COLOR col, int x, int y, int wd, int ht)
+{
+	GrSetGCForeground(gc, col);
+	GrFillRect(w, gc, x, y, wd, ht);
+}
+
+static void hline(GR_WINDOW_ID w, GR_COLOR col, int x0, int x1, int y)
+{
+	GrSetGCForeground(gc, col);
+	GrLine(w, gc, x0, y, x1, y);
+}
+
+static void vline(GR_WINDOW_ID w, GR_COLOR col, int x, int y0, int y1)
+{
+	GrSetGCForeground(gc, col);
+	GrLine(w, gc, x, y0, x, y1);
+}
+
+static void box3d(GR_WINDOW_ID w, int x, int y, int wd, int ht, GR_COLOR tl, GR_COLOR br)
+{
+	hline(w, tl, x, x + wd - 1, y);
+	vline(w, tl, x, y, y + ht - 1);
+	hline(w, br, x, x + wd - 1, y + ht - 1);
+	vline(w, br, x + wd - 1, y, y + ht - 1);
+}
+
+static void raised(GR_WINDOW_ID w, int x, int y, int wd, int ht)
+{
+	box3d(w, x, y, wd, ht, C_WHITE, C_BLACK);
+	box3d(w, x + 1, y + 1, wd - 2, ht - 2, C_FACE, C_DKGRAY);
+}
+
+static void sunken(GR_WINDOW_ID w, int x, int y, int wd, int ht)
+{
+	box3d(w, x, y, wd, ht, C_DKGRAY, C_WHITE);
+	box3d(w, x + 1, y + 1, wd - 2, ht - 2, C_BLACK, C_FACE);
+}
+
+static int text_width(const char *s)
+{
+	GR_SIZE w, h, b;
+
+	GrGetGCTextSize(gc, (void *)s, strlen(s), GR_TFASCII, &w, &h, &b);
+	return w;
+}
+
+static void text(GR_WINDOW_ID w, GR_COLOR col, int x, int y, const char *s)
+{
+	GrSetGCForeground(gc, col);
+	GrText(w, gc, x, y, (void *)s, strlen(s), GR_TFASCII | GR_TFTOP);
+}
+
+/* text cut short with "..." to fit in width */
+static void text_fit(GR_WINDOW_ID w, GR_COLOR col, int x, int y, const char *s, int width)
+{
+	char buf[NAMELEN + 4];
+	int n = strlen(s);
+
+	if (text_width(s) <= width) {
+		text(w, col, x, y, s);
+		return;
+	}
+	if (n > NAMELEN)
+		n = NAMELEN;
+	while (n > 0) {
+		memcpy(buf, s, n);
+		strcpy(buf + n, "...");
+		if (text_width(buf) <= width)
+			break;
+		n--;
+	}
+	if (n > 0)
+		text(w, col, x, y, buf);
+}
+
+static int in_rect(int x, int y, int rx, int ry, int rw, int rh)
+{
+	return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+/* ---------- paths and folders ---------- */
+
+/* dir + "/" + name into out */
+static int join(char *out, const char *dir, const char *name)
+{
+	int n = strlen(dir);
+
+	if (n + 1 + (int)strlen(name) >= PATHLEN)
+		return -1;
+	strcpy(out, dir);
+	if (n == 0 || dir[n - 1] != '/')
+		strcat(out, "/");
+	strcat(out, name);
+	return 0;
+}
+
+/* the last part of a path */
+static const char *base(const char *path)
+{
+	const char *p = strrchr(path, '/');
+
+	if (!p || (p == path && !p[1]))
+		return path;
+	return p + 1;
+}
+
+/* path of the folder above */
+static void parent(char *path)
+{
+	char *p = strrchr(path, '/');
+
+	if (!p)
+		return;
+	if (p == path)
+		path[1] = '\0';
+	else
+		*p = '\0';
+}
+
+static int is_dir(const struct ent *e)
+{
+	return S_ISDIR(e->mode);
+}
+
+static int ent_cmp(const void *a, const void *b)
+{
+	const struct ent *x = a, *y = b;
+	const char *s = x->name, *t = y->name;
+	int c1, c2;
+
+	if (is_dir(x) != is_dir(y))
+		return is_dir(x) ? -1 : 1;
+	for (;; s++, t++) {
+		c1 = *s >= 'A' && *s <= 'Z' ? *s + 32 : *s;
+		c2 = *t >= 'A' && *t <= 'Z' ? *t + 32 : *t;
+		if (c1 != c2 || !c1)
+			return c1 - c2;
+	}
+}
+
+/* read the pane's folder; row 0 is ".." except at / */
+static void load(int p)
+{
+	struct pane *pp = &panes[p];
+	DIR *d;
+	struct dirent *de;
+	struct stat st;
+	char full[PATHLEN];
+	struct ent *e;
+
+	pp->e = ents[p];
+	pp->n = 0;
+	pp->full = 0;
+	if (strcmp(pp->path, "/")) {
+		e = &pp->e[pp->n++];
+		strcpy(e->name, "..");
+		e->mode = S_IFDIR;
+		e->size = 0;
+		e->cut = 0;
+	}
+	d = opendir(pp->path);
+	if (!d) {
+		snprintf(status_msg, sizeof(status_msg), "Can't open %s", pp->path);
+		return;
+	}
+	while ((de = readdir(d)) != NULL) {
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+			continue;
+		if (pp->n >= MAXENT) {
+			pp->full = 1;
+			break;
+		}
+		e = &pp->e[pp->n];
+		strncpy(e->name, de->d_name, NAMELEN - 1);
+		e->name[NAMELEN - 1] = '\0';
+		e->cut = strlen(de->d_name) >= NAMELEN;
+		e->mode = 0;
+		e->size = 0;
+		if (!e->cut && join(full, pp->path, de->d_name) == 0 && stat(full, &st) == 0) {
+			e->mode = st.st_mode;
+			e->size = st.st_size;
+		}
+		pp->n++;
+	}
+	closedir(d);
+	if (strcmp(pp->path, "/"))
+		qsort(pp->e + 1, pp->n - 1, sizeof(struct ent), ent_cmp);
+	else
+		qsort(pp->e, pp->n, sizeof(struct ent), ent_cmp);
+	if (pp->sel >= pp->n)
+		pp->sel = pp->n - 1;
+	if (pp->sel < 0)
+		pp->sel = 0;
+}
+
+/* ---------- layout ---------- */
+
+static int list_rows(void)
+{
+	int r = (win_h - LIST_Y - HEAD_H - STAT_H - 4) / ROW_H;
+
+	return r < 1 ? 1 : r;
+}
+
+static void layout(void)
+{
+	int w;
+
+	if (two) {
+		w = (win_w - 4) / 2;
+		panes[0].x = 0;
+		panes[0].w = w;
+		panes[1].x = w + 4;
+		panes[1].w = win_w - w - 4;
+	} else {
+		panes[0].x = 0;
+		panes[0].w = win_w;
+	}
+}
+
+static int npanes(void)
+{
+	return two ? 2 : 1;
+}
+
+/* keep the selection on screen */
+static void scroll_to_sel(int p)
+{
+	struct pane *pp = &panes[p];
+	int rows = list_rows();
+
+	if (pp->sel < pp->top)
+		pp->top = pp->sel;
+	else if (pp->sel >= pp->top + rows)
+		pp->top = pp->sel - rows + 1;
+	if (pp->top > pp->n - rows)
+		pp->top = pp->n - rows;
+	if (pp->top < 0)
+		pp->top = 0;
+}
+
+/* ---------- drawing ---------- */
+
+static const char *icon_for(const struct ent *e)
+{
+	const char *dot;
+
+	if (!strcmp(e->name, ".."))
+		return ic_upfolder16;
+	if (is_dir(e))
+		return ic_folder16;
+	dot = strrchr(e->name, '.');
+	if (dot && (!strcmp(dot, ".jpg") || !strcmp(dot, ".jpeg") ||
+	            !strcmp(dot, ".JPG") || !strcmp(dot, ".sxw")))
+		return ic_pic16;
+	if (e->mode & 0111)
+		return ic_exe16;
+	if (dot && (!strcmp(dot, ".txt") || !strcmp(dot, ".c") || !strcmp(dot, ".h") ||
+	            !strcmp(dot, ".sh") || !strcmp(dot, ".md") || !strcmp(dot, ".cfg") ||
+	            !strcmp(dot, ".conf") || !strcmp(dot, ".log") || !strcmp(dot, ".s")))
+		return ic_text16;
+	return ic_doc16;
+}
+
+static void size_text(char *buf, const struct ent *e)
+{
+	long s = e->size;
+
+	if (is_dir(e))
+		strcpy(buf, !strcmp(e->name, "..") ? "" : "Folder");
+	else if (s < 10000L)
+		sprintf(buf, "%ld bytes", s);
+	else if (s < 1024L * 1024L)
+		sprintf(buf, "%ld KB", (s + 1023) / 1024);
+	else
+		sprintf(buf, "%ld.%ld MB", s / (1024L * 1024L), (s % (1024L * 1024L)) * 10 / (1024L * 1024L));
+}
+
+static void draw_row(int p, int i)
+{
+	struct pane *pp = &panes[p];
+	int rows = list_rows();
+	int y = LIST_Y + HEAD_H + 2 + (i - pp->top) * ROW_H;
+	int x = pp->x + 2;
+	int w = pp->w - 4 - SB_W;
+	int nw = w - SIZE_W - 28;
+	char sz[16];
+	struct ent *e;
+	int on;
+
+	if (i < pp->top || i >= pp->top + rows)
+		return;
+	fill(win, C_WHITE, x, y, w, ROW_H);
+	if (i >= pp->n)
+		return;
+	e = &pp->e[i];
+	on = i == pp->sel;
+	draw_art(x + 3, y, icon_for(e));
+	if (on) {
+		int tw = text_width(e->name) + 4;
+
+		if (tw > nw + 4)
+			tw = nw + 4;
+		fill(win, (p == act || !two) ? C_NAVY : C_DKGRAY, x + 22, y + 1, tw, ROW_H - 2);
+	}
+	text_fit(win, on ? C_WHITE : C_BLACK, x + 24, y + (ROW_H - font_h) / 2, e->name, nw);
+	size_text(sz, e);
+	text(win, C_BLACK, x + w - 4 - text_width(sz), y + (ROW_H - font_h) / 2, sz);
+}
+
+static void draw_scrollbar(int p)
+{
+	struct pane *pp = &panes[p];
+	int rows = list_rows();
+	int x = pp->x + pp->w - 2 - SB_W;
+	int y = LIST_Y + HEAD_H + 2;
+	int h = rows * ROW_H;
+	int track = h - 2 * SB_W, th, ty;
+
+	fill(win, C_FACE, x, y, SB_W, h);
+	/* the arrows */
+	raised(win, x, y, SB_W, SB_W);
+	raised(win, x, y + h - SB_W, SB_W, SB_W);
+	{
+		int cx = x + SB_W / 2 - 1, k;
+
+		for (k = 0; k < 4; k++) {
+			hline(win, C_BLACK, cx - k, cx + k, y + 6 + k);
+			hline(win, C_BLACK, cx - k, cx + k, y + h - 6 - k - 1);
+		}
+	}
+	if (pp->n <= rows || track < 8)
+		return;
+	th = track * rows / pp->n;
+	if (th < 8)
+		th = 8;
+	ty = y + SB_W + (long)(track - th) * pp->top / (pp->n - rows);
+	fill(win, C_FACE, x, ty, SB_W, th);
+	raised(win, x, ty, SB_W, th);
+}
+
+static void draw_pane(int p)
+{
+	struct pane *pp = &panes[p];
+	int rows = list_rows();
+	int y = LIST_Y;
+	int i, w = pp->w;
+	int lh = HEAD_H + 4 + rows * ROW_H;
+
+	sunken(win, pp->x, y, w, lh);
+	/* head: column names, or the folder when there are two panes */
+	if (two) {
+		fill(win, p == act ? C_NAVY : C_DKGRAY, pp->x + 2, y + 2, w - 4, HEAD_H);
+		text_fit(win, C_WHITE, pp->x + 6, y + 2 + (HEAD_H - font_h) / 2, pp->path, w - 12);
+	} else {
+		fill(win, C_FACE, pp->x + 2, y + 2, w - 4, HEAD_H);
+		raised(win, pp->x + 2, y + 2, w - 4 - SB_W - SIZE_W, HEAD_H);
+		raised(win, pp->x + w - 2 - SB_W - SIZE_W, y + 2, SIZE_W, HEAD_H);
+		text(win, C_BLACK, pp->x + 8, y + 2 + (HEAD_H - font_h) / 2, "Name");
+		text(win, C_BLACK, pp->x + w - 2 - SB_W - text_width("Size") - 6,
+		     y + 2 + (HEAD_H - font_h) / 2, "Size");
+	}
+	for (i = pp->top; i < pp->top + rows; i++)
+		draw_row(p, i);
+	draw_scrollbar(p);
+}
+
+static void draw_mbar(void)
+{
+	static const char *const names[3] = { "File", "Edit", "View" };
+	int i;
+
+	fill(win, C_FACE, 0, 0, win_w, MBAR_H);
+	for (i = 0; i < 3; i++)
+		text(win, C_BLACK, 8 + i * 40, (MBAR_H - font_h) / 2, names[i]);
+	hline(win, C_DKGRAY, 0, win_w - 1, MBAR_H - 1);
+}
+
+static void draw_tool(void)
+{
+	int y = TOOL_Y + 2;
+	struct pane *pp = &panes[act];
+
+	fill(win, C_FACE, 0, TOOL_Y, win_w, TOOL_H);
+	raised(win, UP_X, y, UP_W, 22);
+	draw_art(UP_X + 4, y + 3, ic_upfolder16);
+	sunken(win, UP_X + UP_W + 6, y, win_w - UP_X - UP_W - 10, 22);
+	fill(win, C_WHITE, UP_X + UP_W + 8, y + 2, win_w - UP_X - UP_W - 14, 18);
+	text_fit(win, C_BLACK, UP_X + UP_W + 12, y + 2 + (18 - font_h) / 2, pp->path,
+	         win_w - UP_X - UP_W - 24);
+}
+
+static void tab_label(int t, char *buf)
+{
+	const char *p = t == cur ? panes[act].path : tabs[t].path[tabs[t].act];
+
+	strncpy(buf, !strcmp(p, "/") ? "/" : base(p), 15);
+	buf[15] = '\0';
+}
+
+static int tab_w(int t)
+{
+	char buf[16];
+	int w;
+
+	tab_label(t, buf);
+	w = text_width(buf) + 16;
+	return w > TABMAX_W ? TABMAX_W : w;
+}
+
+/* x of tab t; t == ntabs gives the "+" tab */
+static int tab_x(int t)
+{
+	int i, x = 2;
+
+	for (i = 0; i < t; i++)
+		x += tab_w(i) + 1;
+	return x;
+}
+
+static void draw_tabs(void)
+{
+	char buf[16];
+	int i, x, w, y = TAB_Y;
+
+	fill(win, C_FACE, 0, y, win_w, TAB_H);
+	hline(win, C_WHITE, 0, win_w - 1, y + TAB_H - 1);
+	for (i = 0; i < ntabs; i++) {
+		x = tab_x(i);
+		w = tab_w(i);
+		tab_label(i, buf);
+		if (i == cur) {
+			hline(win, C_WHITE, x, x + w - 2, y);
+			vline(win, C_WHITE, x, y, y + TAB_H - 1);
+			vline(win, C_BLACK, x + w - 1, y + 1, y + TAB_H - 1);
+			vline(win, C_DKGRAY, x + w - 2, y + 1, y + TAB_H - 1);
+			hline(win, C_FACE, x + 1, x + w - 3, y + TAB_H - 1);
+		} else {
+			hline(win, C_WHITE, x, x + w - 2, y + 2);
+			vline(win, C_WHITE, x, y + 2, y + TAB_H - 2);
+			vline(win, C_BLACK, x + w - 1, y + 3, y + TAB_H - 2);
+		}
+		text_fit(win, C_BLACK, x + 8, y + (TAB_H - font_h) / 2 + (i == cur ? 0 : 1),
+		         buf, w - 12);
+	}
+	if (ntabs < MAXTABS) {
+		x = tab_x(ntabs);
+		raised(win, x + 2, y + 3, 18, TAB_H - 5);
+		hline(win, C_BLACK, x + 7, x + 15, y + 10);
+		vline(win, C_BLACK, x + 11, y + 6, y + 14);
+	}
+}
+
+static void draw_status(void)
+{
+	struct pane *pp = &panes[act];
+	char buf[80];
+	int y = win_h - STAT_H;
+	int files = pp->n - (strcmp(pp->path, "/") ? 1 : 0);
+
+	fill(win, C_FACE, 0, y, win_w, STAT_H);
+	sunken(win, 2, y + 1, win_w - 4, STAT_H - 2);
+	if (status_msg[0])
+		strcpy(buf, status_msg);
+	else if (pp->sel >= 0 && pp->sel < pp->n && strcmp(pp->e[pp->sel].name, "..")) {
+		char sz[16];
+
+		size_text(sz, &pp->e[pp->sel]);
+		snprintf(buf, sizeof(buf), "%d items%s    %s  %s", files,
+		         pp->full ? " shown" : "", pp->e[pp->sel].name, sz);
+	} else
+		snprintf(buf, sizeof(buf), "%d items%s", files,
+		         pp->full ? " shown (the folder has more)" : "");
+	text_fit(win, C_BLACK, 6, y + (STAT_H - font_h) / 2, buf, win_w - 12);
+}
+
+static void draw_all(void)
+{
+	int p;
+
+	draw_mbar();
+	draw_tool();
+	draw_tabs();
+	if (two)
+		fill(win, C_FACE, panes[0].x + panes[0].w, LIST_Y, 4, win_h - LIST_Y - STAT_H);
+	for (p = 0; p < npanes(); p++)
+		draw_pane(p);
+	fill(win, C_FACE, 0, LIST_Y + HEAD_H + 4 + list_rows() * ROW_H, win_w,
+	     win_h - STAT_H - (LIST_Y + HEAD_H + 4 + list_rows() * ROW_H));
+	draw_status();
+}
+
+static void set_title(void)
+{
+	GR_WM_PROPERTIES props;
+	static char title[48];
+
+	snprintf(title, sizeof(title), "Files - %s", panes[act].path);
+	props.flags = GR_WM_FLAGS_TITLE;
+	props.title = title;
+	GrSetWMProperties(win, &props);
+}
+
+/* ---------- tabs and panes ---------- */
+
+static void save_tab(void)
+{
+	struct tab *t = &tabs[cur];
+	int p;
+
+	for (p = 0; p < 2; p++) {
+		strcpy(t->path[p], panes[p].path);
+		t->sel[p] = panes[p].sel;
+		t->top[p] = panes[p].top;
+	}
+	t->act = act;
+}
+
+static void show_tab(int i)
+{
+	struct tab *t = &tabs[i];
+	int p;
+
+	cur = i;
+	for (p = 0; p < 2; p++) {
+		strcpy(panes[p].path, t->path[p]);
+		panes[p].sel = t->sel[p];
+		panes[p].top = t->top[p];
+		load(p);
+	}
+	act = two ? t->act : 0;
+}
+
+static void switch_tab(int i)
+{
+	if (i < 0 || i >= ntabs || i == cur)
+		return;
+	save_tab();
+	show_tab(i);
+	status_msg[0] = '\0';
+	draw_all();
+	set_title();
+}
+
+static void new_tab(void)
+{
+	if (ntabs >= MAXTABS) {
+		strcpy(status_msg, "No more tabs (6 at most)");
+		draw_status();
+		return;
+	}
+	save_tab();
+	tabs[ntabs] = tabs[cur];	/* opens on the same folders */
+	ntabs++;
+	show_tab(ntabs - 1);
+	draw_all();
+	set_title();
+}
+
+static void close_tab(int i)
+{
+	if (ntabs <= 1)
+		return;
+	save_tab();
+	memmove(&tabs[i], &tabs[i + 1], (ntabs - i - 1) * sizeof(struct tab));
+	ntabs--;
+	if (cur > i || cur >= ntabs)
+		cur = cur > 0 ? cur - 1 : 0;
+	show_tab(cur);
+	draw_all();
+	set_title();
+}
+
+static void go(int p, const char *path)
+{
+	struct pane *pp = &panes[p];
+	char old[PATHLEN];
+
+	strcpy(old, pp->path);
+	strncpy(pp->path, path, PATHLEN - 1);
+	pp->path[PATHLEN - 1] = '\0';
+	pp->sel = 0;
+	pp->top = 0;
+	status_msg[0] = '\0';
+	load(p);
+	save_tab();
+	/* coming up from a folder: select it */
+	if (strlen(old) > strlen(pp->path) && !strncmp(old, pp->path, strlen(pp->path))) {
+		const char *b = base(old);
+		int i;
+
+		for (i = 0; i < pp->n; i++)
+			if (!strcmp(pp->e[i].name, b)) {
+				pp->sel = i;
+				break;
+			}
+		scroll_to_sel(p);
+	}
+	draw_all();
+	set_title();
+}
+
+static void go_up(int p)
+{
+	char path[PATHLEN];
+
+	if (!strcmp(panes[p].path, "/"))
+		return;
+	strcpy(path, panes[p].path);
+	parent(path);
+	go(p, path);
+}
+
+static void refresh(void)
+{
+	int p;
+
+	for (p = 0; p < npanes(); p++)
+		load(p);
+	for (p = 0; p < npanes(); p++)
+		scroll_to_sel(p);
+	draw_all();
+}
+
+static void set_active(int p)
+{
+	int old = act;
+
+	if (p == act || p >= npanes())
+		return;
+	act = p;
+	draw_pane(old);
+	draw_pane(act);
+	draw_tool();
+	draw_tabs();
+	draw_status();
+	set_title();
+}
+
+static void select_row(int p, int i)
+{
+	struct pane *pp = &panes[p];
+	int old = pp->sel, oldtop = pp->top;
+
+	if (i < 0)
+		i = 0;
+	if (i >= pp->n)
+		i = pp->n - 1;
+	pp->sel = i;
+	scroll_to_sel(p);
+	status_msg[0] = '\0';
+	if (pp->top != oldtop)
+		draw_pane(p);
+	else {
+		draw_row(p, old);
+		draw_row(p, i);
+	}
+	draw_status();
+}
+
+/* ---------- running programs ---------- */
+
+static void run(const char *prog, const char *arg)
+{
+	char path[48];
+
+	if (prog[0] == '/')
+		strncpy(path, prog, sizeof(path) - 1);
+	else
+		snprintf(path, sizeof(path), BINDIR "%s", prog);
+	path[sizeof(path) - 1] = '\0';
+	if (vfork() == 0) {
+		execl(path, prog, arg, (char *)NULL);
+		_exit(1);
+	}
+}
+
+/* does a file look like text (no NUL bytes in its first 256) */
+static int looks_text(const char *path)
+{
+	char buf[256];
+	int fd = open(path, O_RDONLY), n, i;
+
+	if (fd < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf));
+	close(fd);
+	for (i = 0; i < n; i++)
+		if (buf[i] == 0)
+			return 0;
+	return 1;
+}
+
+static void message(const char *title, const char *msg);
+
+static void open_entry(int p, int i, int with_editor)
+{
+	struct pane *pp = &panes[p];
+	struct ent *e = &pp->e[i];
+	char path[PATHLEN], cmd[PATHLEN + 8];
+	const char *dot;
+
+	if (!strcmp(e->name, "..")) {
+		go_up(p);
+		return;
+	}
+	if (e->cut || join(path, pp->path, e->name) < 0) {
+		message("Files", "The name is too long to open.");
+		return;
+	}
+	if (is_dir(e) && !with_editor) {
+		go(p, path);
+		return;
+	}
+	if (with_editor) {
+		run("nxedit", path);
+		return;
+	}
+	dot = strrchr(e->name, '.');
+	if (dot && (!strcmp(dot, ".jpg") || !strcmp(dot, ".jpeg") || !strcmp(dot, ".JPG"))) {
+		run("nxjpeg", path);
+		return;
+	}
+	if (dot && !strcmp(dot, ".sh")) {
+		snprintf(cmd, sizeof(cmd), "sh \"%s\"", path);
+		run("nxterm", cmd);
+		return;
+	}
+	if (e->mode & 0111) {
+		/* Nano-X programs start on their own, others in a Terminal */
+		if (!strncmp(e->name, "nx", 2) || !strncmp(e->name, "sx", 2))
+			run(path, NULL);
+		else {
+			snprintf(cmd, sizeof(cmd), "\"%s\"", path);
+			run("nxterm", cmd);
+		}
+		return;
+	}
+	if (looks_text(path))
+		run("nxedit", path);
+	else
+		message("Files", "There is no program to open this file.");
+}
+
+/* ---------- dialogs ---------- */
+
+/*
+ * One dialog at a time, a child window in the middle of the main window:
+ * D_INPUT asks for a name (Rename, New Folder), D_ASK is Yes/No (Delete),
+ * D_MSG and D_PROPS just show text with OK.
+ */
+enum { D_NONE, D_INPUT, D_ASK, D_MSG, D_PROPS };
+enum { DO_NONE, DO_RENAME, DO_MKDIR, DO_DELETE, DO_NEWFILE, DO_GOTO };
+static int dlg_kind, dlg_do;
+static char dlg_title[32];
+static char dlg_text[4][64];		/* lines of text */
+static char dlg_in[PATHLEN];		/* the name (or path) typed */
+static int dlg_fresh;			/* not typed in yet: a key replaces it */
+static int dlg_w, dlg_h;
+static char dlg_target[PATHLEN];	/* what Rename/Delete work on */
+
+#define DLG_BTN_W	70
+#define DLG_BTN_H	22
+
+static int dlg_buttons(void)
+{
+	return (dlg_kind == D_INPUT || dlg_kind == D_ASK) ? 2 : 1;
+}
+
+static int dlg_btn_x(int k)
+{
+	int n = dlg_buttons();
+	int total = n * DLG_BTN_W + (n - 1) * 8;
+
+	return (dlg_w - total) / 2 + k * (DLG_BTN_W + 8);
+}
+
+static void dlg_draw(void)
+{
+	int i, y, k;
+	static const char *const lbl[2][2] = { { "OK", "Cancel" }, { "Yes", "No" } };
+
+	fill(dlg, C_FACE, 0, 0, dlg_w, dlg_h);
+	raised(dlg, 0, 0, dlg_w, dlg_h);
+	fill(dlg, C_NAVY, 3, 3, dlg_w - 6, 18);
+	text(dlg, C_WHITE, 8, 3 + (18 - font_h) / 2, dlg_title);
+	y = 30;
+	for (i = 0; i < 4; i++) {
+		if (dlg_text[i][0]) {
+			text_fit(dlg, C_BLACK, 12, y, dlg_text[i], dlg_w - 24);
+			y += font_h + 4;
+		}
+	}
+	if (dlg_kind == D_INPUT) {
+		sunken(dlg, 12, y, dlg_w - 24, 22);
+		fill(dlg, C_WHITE, 14, y + 2, dlg_w - 28, 18);
+		const char *s = dlg_in;
+
+		/* too long for the box: show the end */
+		while (s[0] && s[1] && text_width(s) > dlg_w - 36)
+			s++;
+		if (dlg_fresh && *s) {		/* shown selected */
+			fill(dlg, C_NAVY, 16, y + 3, text_width(s) + 2, 16);
+			text(dlg, C_WHITE, 17, y + 2 + (18 - font_h) / 2, s);
+		} else {
+			text(dlg, C_BLACK, 17, y + 2 + (18 - font_h) / 2, s);
+			vline(dlg, C_BLACK, 17 + text_width(s) + 1, y + 4, y + 17);
+		}
+	}
+	for (k = 0; k < dlg_buttons(); k++) {
+		int x = dlg_btn_x(k);
+		const char *s = lbl[dlg_kind == D_ASK][k];
+
+		box3d(dlg, x - 1, dlg_h - 34, DLG_BTN_W + 2, DLG_BTN_H + 2, C_BLACK, C_BLACK);
+		raised(dlg, x, dlg_h - 33, DLG_BTN_W, DLG_BTN_H);
+		text(dlg, C_BLACK, x + (DLG_BTN_W - text_width(s)) / 2,
+		     dlg_h - 33 + (DLG_BTN_H - font_h) / 2, s);
+	}
+}
+
+static void dlg_open(int kind, int what, const char *title)
+{
+	int lines = 0, i;
+
+	if (dlg)
+		GrDestroyWindow(dlg);
+	dlg_kind = kind;
+	dlg_do = what;
+	dlg_fresh = kind == D_INPUT;
+	strncpy(dlg_title, title, sizeof(dlg_title) - 1);
+	for (i = 0; i < 4; i++)
+		if (dlg_text[i][0])
+			lines++;
+	dlg_w = what == DO_GOTO ? 380 : 300;
+	if (dlg_w > win_w - 8)
+		dlg_w = win_w - 8;
+	dlg_h = 30 + lines * (font_h + 4) + (kind == D_INPUT ? 28 : 4) + 40;
+	dlg = GrNewWindow(win, (win_w - dlg_w) / 2, (win_h - dlg_h) / 2, dlg_w, dlg_h,
+	                  0, C_FACE, 0);
+	/* BUTTON_UP too, so the click stays with the dialog (Nano-X grab) */
+	GrSelectEvents(dlg, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+	               GR_EVENT_MASK_BUTTON_UP);
+	GrMapWindow(dlg);
+	GrRaiseWindow(dlg);
+}
+
+static void dlg_close(void)
+{
+	if (dlg)
+		GrDestroyWindow(dlg);
+	dlg = 0;
+	dlg_kind = D_NONE;
+	memset(dlg_text, 0, sizeof(dlg_text));
+}
+
+static void message(const char *title, const char *msg)
+{
+	memset(dlg_text, 0, sizeof(dlg_text));
+	strncpy(dlg_text[0], msg, sizeof(dlg_text[0]) - 1);
+	dlg_open(D_MSG, DO_NONE, title);
+}
+
+static void dlg_done(int yes);
+
+static void dlg_key(int ch)
+{
+	int n = strlen(dlg_in), max;
+
+	if (ch == MWKEY_ENTER || ch == '\r' || ch == '\n') {
+		dlg_done(1);
+		return;
+	}
+	if (ch == MWKEY_ESCAPE || ch == 27) {
+		dlg_done(0);
+		return;
+	}
+	if (dlg_kind == D_ASK && (ch == 'y' || ch == 'Y')) {
+		dlg_done(1);
+		return;
+	}
+	if (dlg_kind == D_ASK && (ch == 'n' || ch == 'N')) {
+		dlg_done(0);
+		return;
+	}
+	if (dlg_kind != D_INPUT)
+		return;
+	max = dlg_do == DO_GOTO ? PATHLEN - 1 : NAMELEN - 1;
+	if (dlg_fresh) {
+		/* the first key replaces the name; arrows keep it */
+		dlg_fresh = 0;
+		if (ch == MWKEY_RIGHT || ch == MWKEY_END || ch == MWKEY_LEFT || ch == MWKEY_HOME) {
+			dlg_draw();
+			return;
+		}
+		if (ch == MWKEY_BACKSPACE || ch == 127 || (ch >= ' ' && ch < 127)) {
+			dlg_in[0] = '\0';
+			n = 0;
+			if (ch == MWKEY_BACKSPACE || ch == 127) {
+				dlg_draw();
+				return;
+			}
+		}
+	}
+	if ((ch == MWKEY_BACKSPACE || ch == 127) && n > 0)
+		dlg_in[n - 1] = '\0';
+	else if (ch > ' ' && ch < 127 && (ch != '/' || dlg_do == DO_GOTO) && n < max) {
+		dlg_in[n] = ch;
+		dlg_in[n + 1] = '\0';
+	} else if (ch == ' ' && n > 0 && n < max) {
+		dlg_in[n] = ch;
+		dlg_in[n + 1] = '\0';
+	} else
+		return;
+	dlg_draw();
+}
+
+static void dlg_button(int x, int y)
+{
+	int k;
+
+	if (y < dlg_h - 34 || y >= dlg_h - 34 + DLG_BTN_H + 2)
+		return;
+	for (k = 0; k < dlg_buttons(); k++)
+		if (x >= dlg_btn_x(k) && x < dlg_btn_x(k) + DLG_BTN_W)
+			dlg_done(k == 0);
+}
+
+/* ---------- file operations ---------- */
+
+static char op_err[64];
+
+static int copy_file(const char *from, const char *to, int mode)
+{
+	char buf[1024];
+	int in, out, n;
+
+	in = open(from, O_RDONLY);
+	if (in < 0) {
+		snprintf(op_err, sizeof(op_err), "Can't read %s", base(from));
+		return -1;
+	}
+	out = open(to, O_WRONLY | O_CREAT | O_TRUNC, mode & 0777);
+	if (out < 0) {
+		close(in);
+		snprintf(op_err, sizeof(op_err), "Can't write %s", base(to));
+		return -1;
+	}
+	while ((n = read(in, buf, sizeof(buf))) > 0)
+		if (write(out, buf, n) != n) {
+			n = -1;
+			break;
+		}
+	close(in);
+	if (close(out) < 0 || n < 0) {
+		snprintf(op_err, sizeof(op_err), "Disk full? %s is not complete", base(to));
+		return -1;
+	}
+	return 0;
+}
+
+/* copy a file or a whole folder */
+static int copy_tree(const char *from, const char *to, int depth)
+{
+	struct stat st;
+	DIR *d;
+	struct dirent *de;
+	char *a, *b;
+	int r = 0;
+
+	if (stat(from, &st) < 0) {
+		snprintf(op_err, sizeof(op_err), "%s is gone", base(from));
+		return -1;
+	}
+	if (!S_ISDIR(st.st_mode))
+		return copy_file(from, to, st.st_mode);
+	if (depth > 8) {
+		strcpy(op_err, "Folders nested too deep");
+		return -1;
+	}
+	if (mkdir(to, st.st_mode & 0777) < 0 && errno != EEXIST) {
+		snprintf(op_err, sizeof(op_err), "Can't make folder %s", base(to));
+		return -1;
+	}
+	d = opendir(from);
+	if (!d)
+		return -1;
+	a = malloc(2 * PATHLEN);
+	if (!a) {
+		closedir(d);
+		strcpy(op_err, "Out of memory");
+		return -1;
+	}
+	b = a + PATHLEN;
+	while (r == 0 && (de = readdir(d)) != NULL) {
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+			continue;
+		if (join(a, from, de->d_name) < 0 || join(b, to, de->d_name) < 0) {
+			strcpy(op_err, "A path is too long");
+			r = -1;
+			break;
+		}
+		r = copy_tree(a, b, depth + 1);
+	}
+	free(a);
+	closedir(d);
+	return r;
+}
+
+/* delete a file or a whole folder */
+static int delete_tree(const char *path, int depth)
+{
+	struct stat st;
+	DIR *d;
+	struct dirent *de;
+	char *a;
+	int r = 0;
+
+	if (lstat(path, &st) < 0)
+		return 0;
+	if (!S_ISDIR(st.st_mode)) {
+		if (unlink(path) < 0) {
+			snprintf(op_err, sizeof(op_err), "Can't delete %s", base(path));
+			return -1;
+		}
+		return 0;
+	}
+	if (depth > 8) {
+		strcpy(op_err, "Folders nested too deep");
+		return -1;
+	}
+	d = opendir(path);
+	if (!d)
+		return -1;
+	a = malloc(PATHLEN);
+	if (!a) {
+		closedir(d);
+		strcpy(op_err, "Out of memory");
+		return -1;
+	}
+	while (r == 0 && (de = readdir(d)) != NULL) {
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+			continue;
+		if (join(a, path, de->d_name) < 0) {
+			strcpy(op_err, "A path is too long");
+			r = -1;
+			break;
+		}
+		r = delete_tree(a, depth + 1);
+		if (r == 0) {
+			/* the folder changed: read it again from the start */
+			closedir(d);
+			d = opendir(path);
+			if (!d) {
+				r = -1;
+				break;
+			}
+		}
+	}
+	free(a);
+	if (d)
+		closedir(d);
+	if (r == 0 && rmdir(path) < 0) {
+		snprintf(op_err, sizeof(op_err), "Can't delete folder %s", base(path));
+		r = -1;
+	}
+	return r;
+}
+
+static void busy(const char *what)
+{
+	strncpy(status_msg, what, sizeof(status_msg) - 1);
+	draw_status();
+	GrFlush();
+}
+
+/* copy or move "from" into the folder "dir" */
+static void transfer(const char *from, const char *dir, int move)
+{
+	char to[PATHLEN];
+	struct stat st;
+	int r;
+
+	op_err[0] = '\0';
+	if (join(to, dir, base(from)) < 0) {
+		message("Files", "The path is too long.");
+		return;
+	}
+	if (!strcmp(from, to)) {
+		message("Files", "The file is already in this folder.");
+		return;
+	}
+	/* a folder can't go into itself */
+	if (!strncmp(to, from, strlen(from)) && to[strlen(from)] == '/') {
+		message("Files", "A folder can't go inside itself.");
+		return;
+	}
+	if (stat(to, &st) == 0) {
+		snprintf(dlg_text[0], sizeof(dlg_text[0]), "%s is already in", base(from));
+		snprintf(dlg_text[1], sizeof(dlg_text[1]), "%s", dir);
+		dlg_open(D_MSG, DO_NONE, "Files");
+		return;
+	}
+	busy(move ? "Moving..." : "Copying...");
+	if (move && rename(from, to) == 0)
+		r = 0;
+	else {
+		r = copy_tree(from, to, 0);
+		if (r == 0 && move)
+			r = delete_tree(from, 0);
+	}
+	status_msg[0] = '\0';
+	refresh();
+	if (r < 0)
+		message("Files", op_err[0] ? op_err : "That didn't work.");
+}
+
+/* ---------- commands ---------- */
+
+enum {
+	C_OPEN, C_OPENEDIT, C_CUT, C_COPY, C_PASTE, C_DELETE, C_RENAME,
+	C_PROPS, C_MKDIR, C_NEWFILE, C_REFRESH, C_TERM, C_COPYOTHER, C_MOVEOTHER,
+	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_CLOSE, C_SEP
+};
+
+/* the path of the selected entry; -1 if none (or "..") */
+static int sel_path(char *out)
+{
+	struct pane *pp = &panes[act];
+	struct ent *e;
+
+	if (pp->sel < 0 || pp->sel >= pp->n)
+		return -1;
+	e = &pp->e[pp->sel];
+	if (!strcmp(e->name, "..") || e->cut)
+		return -1;
+	return join(out, pp->path, e->name);
+}
+
+static void save_panes(void)
+{
+	int fd = open(PANES_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	if (fd >= 0) {
+		write(fd, two ? "on\n" : "off\n", two ? 3 : 4);
+		close(fd);
+	}
+}
+
+static void toggle_two(void)
+{
+	save_tab();
+	two = !two;
+	if (!two)
+		act = 0;
+	layout();
+	show_tab(cur);
+	draw_all();
+	set_title();
+	save_panes();
+}
+
+static void command(int c)
+{
+	struct pane *pp = &panes[act];
+	char path[PATHLEN];
+
+	switch (c) {
+	case C_OPEN:
+	case C_OPENEDIT:
+		if (pp->sel >= 0 && pp->sel < pp->n)
+			open_entry(act, pp->sel, c == C_OPENEDIT);
+		break;
+	case C_CUT:
+	case C_COPY:
+		if (sel_path(path) < 0)
+			break;
+		strcpy(clip, path);
+		clip_cut = c == C_CUT;
+		snprintf(status_msg, sizeof(status_msg), "%s %s - Paste puts it in a folder",
+		         c == C_CUT ? "Cut" : "Copied", base(clip));
+		draw_status();
+		break;
+	case C_PASTE:
+		if (!clip[0])
+			break;
+		transfer(clip, pp->path, clip_cut);
+		if (clip_cut)
+			clip[0] = '\0';
+		break;
+	case C_COPYOTHER:
+	case C_MOVEOTHER:
+		if (!two || sel_path(path) < 0)
+			break;
+		transfer(path, panes[!act].path, c == C_MOVEOTHER);
+		break;
+	case C_DELETE:
+		if (sel_path(dlg_target) < 0)
+			break;
+		memset(dlg_text, 0, sizeof(dlg_text));
+		snprintf(dlg_text[0], sizeof(dlg_text[0]), "Delete %s%s?",
+		         is_dir(&pp->e[pp->sel]) ? "the folder " : "", base(dlg_target));
+		if (is_dir(&pp->e[pp->sel]))
+			strcpy(dlg_text[1], "Everything in it is deleted too.");
+		dlg_open(D_ASK, DO_DELETE, "Delete");
+		break;
+	case C_RENAME:
+		if (sel_path(dlg_target) < 0)
+			break;
+		memset(dlg_text, 0, sizeof(dlg_text));
+		snprintf(dlg_text[0], sizeof(dlg_text[0]), "New name for %s:", base(dlg_target));
+		strcpy(dlg_in, base(dlg_target));
+		dlg_open(D_INPUT, DO_RENAME, "Rename");
+		break;
+	case C_MKDIR:
+	case C_NEWFILE:
+		memset(dlg_text, 0, sizeof(dlg_text));
+		strcpy(dlg_text[0], c == C_MKDIR ? "Name of the new folder:" : "Name of the new file:");
+		strcpy(dlg_in, c == C_MKDIR ? "New Folder" : "new.txt");
+		dlg_open(D_INPUT, c == C_MKDIR ? DO_MKDIR : DO_NEWFILE,
+		         c == C_MKDIR ? "New Folder" : "New Text File");
+		break;
+	case C_PROPS: {
+		struct stat st;
+		struct tm *tm;
+		char sz[16];
+
+		if (sel_path(path) < 0 || stat(path, &st) < 0)
+			break;
+		memset(dlg_text, 0, sizeof(dlg_text));
+		snprintf(dlg_text[0], sizeof(dlg_text[0]), "Name: %s", base(path));
+		snprintf(dlg_text[1], sizeof(dlg_text[1]), "In: %s", pp->path);
+		size_text(sz, &pp->e[pp->sel]);
+		if (S_ISDIR(st.st_mode))
+			strcpy(dlg_text[2], "Type: Folder");
+		else if (st.st_size < 10000L)
+			snprintf(dlg_text[2], sizeof(dlg_text[2]), "Size: %s%s", sz,
+			         (st.st_mode & 0111) ? ", program" : "");
+		else
+			snprintf(dlg_text[2], sizeof(dlg_text[2]), "Size: %s (%ld bytes)%s", sz,
+			         (long)st.st_size, (st.st_mode & 0111) ? ", program" : "");
+		tm = localtime(&st.st_mtime);
+		if (tm)
+			snprintf(dlg_text[3], sizeof(dlg_text[3]),
+			         "Changed: %04d-%02d-%02d %02d:%02d", tm->tm_year + 1900,
+			         tm->tm_mon + 1, tm->tm_mday, tm->tm_hour, tm->tm_min);
+		dlg_open(D_PROPS, DO_NONE, "Properties");
+		break;
+	}
+	case C_GOTO:
+		memset(dlg_text, 0, sizeof(dlg_text));
+		strcpy(dlg_text[0], "Folder to show:");
+		strcpy(dlg_in, pp->path);
+		dlg_open(D_INPUT, DO_GOTO, "Go To Folder");
+		break;
+	case C_REFRESH:
+		status_msg[0] = '\0';
+		refresh();
+		break;
+	case C_TERM: {
+		char cmd[PATHLEN + 8];
+
+		snprintf(cmd, sizeof(cmd), "cd \"%s\"", pp->path);
+		run("nxterm", cmd);
+		break;
+	}
+	case C_NEWTAB:
+		new_tab();
+		break;
+	case C_CLOSETAB:
+		close_tab(cur);
+		break;
+	case C_TWO:
+		toggle_two();
+		break;
+	case C_CLOSE:
+		GrClose();
+		exit(0);
+	}
+}
+
+static void dlg_done(int yes)
+{
+	int kind = dlg_kind, what = dlg_do;
+	char to[PATHLEN];
+	int fd, r = 0;
+
+	dlg_close();
+	if (!yes || kind == D_MSG || kind == D_PROPS)
+		return;
+	op_err[0] = '\0';
+	switch (what) {
+	case DO_DELETE:
+		busy("Deleting...");
+		r = delete_tree(dlg_target, 0);
+		status_msg[0] = '\0';
+		if (clip[0] && !strcmp(clip, dlg_target))
+			clip[0] = '\0';
+		break;
+	case DO_RENAME:
+		if (!dlg_in[0] || !strcmp(dlg_in, base(dlg_target)))
+			return;
+		{
+			char dir[PATHLEN];
+
+			strcpy(dir, dlg_target);
+			parent(dir);
+			r = join(to, dir, dlg_in);
+		}
+		if (r < 0 || rename(dlg_target, to) < 0) {
+			snprintf(op_err, sizeof(op_err), "Can't rename to %s", dlg_in);
+			r = -1;
+		}
+		break;
+	case DO_GOTO: {
+		struct stat st;
+		int n = strlen(dlg_in);
+
+		while (n > 1 && dlg_in[n - 1] == '/')
+			dlg_in[--n] = '\0';
+		if (dlg_in[0] != '/' && join(to, panes[act].path, dlg_in) == 0)
+			strcpy(dlg_in, to);
+		if (stat(dlg_in, &st) < 0 || !S_ISDIR(st.st_mode)) {
+			snprintf(op_err, sizeof(op_err), "There is no folder %s", dlg_in);
+			message("Files", op_err);
+		} else
+			go(act, dlg_in);
+		return;
+	}
+	case DO_MKDIR:
+	case DO_NEWFILE:
+		if (!dlg_in[0] || join(to, panes[act].path, dlg_in) < 0)
+			return;
+		if (access(to, F_OK) == 0) {
+			snprintf(op_err, sizeof(op_err), "%s already exists", dlg_in);
+			r = -1;
+		} else if (what == DO_MKDIR) {
+			if (mkdir(to, 0755) < 0) {
+				snprintf(op_err, sizeof(op_err), "Can't make folder %s", dlg_in);
+				r = -1;
+			}
+		} else {
+			fd = open(to, O_WRONLY | O_CREAT | O_EXCL, 0644);
+			if (fd < 0) {
+				snprintf(op_err, sizeof(op_err), "Can't make %s", dlg_in);
+				r = -1;
+			} else
+				close(fd);
+		}
+		break;
+	}
+	refresh();
+	/* select what was made or renamed */
+	if (r == 0 && (what == DO_RENAME || what == DO_MKDIR || what == DO_NEWFILE)) {
+		struct pane *pp = &panes[act];
+		int i;
+
+		for (i = 0; i < pp->n; i++)
+			if (!strcmp(pp->e[i].name, dlg_in)) {
+				select_row(act, i);
+				break;
+			}
+	}
+	if (r < 0)
+		message("Files", op_err[0] ? op_err : "That didn't work.");
+}
+
+/* ---------- menus ---------- */
+
+struct mitem {
+	const char *label;
+	const char *key;
+	char cmd;
+};
+
+static const struct mitem file_menu[] = {
+	{ "Open",           "Enter",  C_OPEN },
+	{ "New Folder",     NULL,     C_MKDIR },
+	{ "New Text File",  NULL,     C_NEWFILE },
+	{ NULL,             NULL,     C_SEP },
+	{ "New Tab",        "Ctrl+T", C_NEWTAB },
+	{ "Close Tab",      "Ctrl+W", C_CLOSETAB },
+	{ NULL,             NULL,     C_SEP },
+	{ "Rename",         "F2",     C_RENAME },
+	{ "Delete",         "Del",    C_DELETE },
+	{ "Properties",     NULL,     C_PROPS },
+	{ NULL,             NULL,     C_SEP },
+	{ "Close",          NULL,     C_CLOSE },
+};
+static const struct mitem edit_menu[] = {
+	{ "Cut",            "Ctrl+X", C_CUT },
+	{ "Copy",           "Ctrl+C", C_COPY },
+	{ "Paste",          "Ctrl+V", C_PASTE },
+	{ NULL,             NULL,     C_SEP },
+	{ "Copy to Other Pane", NULL, C_COPYOTHER },
+	{ "Move to Other Pane", NULL, C_MOVEOTHER },
+};
+static const struct mitem view_menu[] = {
+	{ "Two Panes",      NULL,     C_TWO },
+	{ "Refresh",        "F5",     C_REFRESH },
+	{ "Go To Folder...", "Ctrl+L", C_GOTO },
+	{ NULL,             NULL,     C_SEP },
+	{ "Open Terminal Here", NULL, C_TERM },
+};
+/* right-click menus */
+static const struct mitem item_menu[] = {
+	{ "Open",           NULL,     C_OPEN },
+	{ "Open with Text Editor", NULL, C_OPENEDIT },
+	{ NULL,             NULL,     C_SEP },
+	{ "Cut",            NULL,     C_CUT },
+	{ "Copy",           NULL,     C_COPY },
+	{ "Copy to Other Pane", NULL, C_COPYOTHER },
+	{ "Move to Other Pane", NULL, C_MOVEOTHER },
+	{ NULL,             NULL,     C_SEP },
+	{ "Delete",         NULL,     C_DELETE },
+	{ "Rename",         NULL,     C_RENAME },
+	{ NULL,             NULL,     C_SEP },
+	{ "Properties",     NULL,     C_PROPS },
+};
+static const struct mitem space_menu[] = {
+	{ "Paste",          NULL,     C_PASTE },
+	{ NULL,             NULL,     C_SEP },
+	{ "New Folder",     NULL,     C_MKDIR },
+	{ "New Text File",  NULL,     C_NEWFILE },
+	{ NULL,             NULL,     C_SEP },
+	{ "Open Terminal Here", NULL, C_TERM },
+	{ "Refresh",        NULL,     C_REFRESH },
+};
+static const struct mitem tab_menu[] = {
+	{ "New Tab",        NULL,     C_NEWTAB },
+	{ "Close Tab",      NULL,     C_CLOSETAB },
+};
+
+#define NITEMS(a)	((int)(sizeof(a) / sizeof((a)[0])))
+#define MI_H		18
+#define SEP_H		8
+
+static const struct mitem *m_items;
+static int m_n, m_sel = -1, m_w, m_bar = -1;	/* m_bar: which menu bar title */
+
+/* is a menu item usable now */
+static int item_on(const struct mitem *it)
+{
+	char path[PATHLEN];
+	int have = sel_path(path) == 0;
+
+	switch (it->cmd) {
+	case C_CUT: case C_COPY: case C_DELETE: case C_RENAME: case C_PROPS:
+	case C_OPENEDIT:
+		return have;
+	case C_PASTE:
+		return clip[0] != 0;
+	case C_COPYOTHER: case C_MOVEOTHER:
+		return two && have;
+	case C_CLOSETAB:
+		return ntabs > 1;
+	case C_NEWTAB:
+		return ntabs < MAXTABS;
+	}
+	return 1;
+}
+
+static int m_top(int i)
+{
+	int k, y = 3;
+
+	for (k = 0; k < i; k++)
+		y += m_items[k].label ? MI_H : SEP_H;
+	return y;
+}
+
+static void m_draw_item(int i)
+{
+	const struct mitem *it = &m_items[i];
+	int y = m_top(i), on = item_on(it);
+	GR_COLOR fg;
+
+	if (!it->label) {
+		hline(menu, C_DKGRAY, 3, m_w - 4, y + 3);
+		hline(menu, C_WHITE, 3, m_w - 4, y + 4);
+		return;
+	}
+	fill(menu, i == m_sel && on ? C_NAVY : C_FACE, 3, y, m_w - 6, MI_H);
+	fg = !on ? C_DKGRAY : i == m_sel ? C_WHITE : C_BLACK;
+	if (!on)
+		text(menu, C_WHITE, 21, y + (MI_H - font_h) / 2 + 1, it->label);
+	text(menu, fg, 20, y + (MI_H - font_h) / 2, it->label);
+	if (it->key)
+		text(menu, fg, m_w - 12 - text_width(it->key), y + (MI_H - font_h) / 2, it->key);
+	if (it->cmd == C_TWO && two) {		/* check mark */
+		int cx = 8, cy = y + MI_H / 2;
+
+		GrSetGCForeground(gc, fg);
+		GrLine(menu, gc, cx, cy, cx + 2, cy + 2);
+		GrLine(menu, gc, cx + 2, cy + 2, cx + 6, cy - 2);
+		GrLine(menu, gc, cx, cy + 1, cx + 2, cy + 3);
+		GrLine(menu, gc, cx + 2, cy + 3, cx + 6, cy - 1);
+	}
+}
+
+static void m_draw(void)
+{
+	int i, h = m_top(m_n) + 3;
+
+	fill(menu, C_FACE, 0, 0, m_w, h);
+	raised(menu, 0, 0, m_w, h);
+	for (i = 0; i < m_n; i++)
+		m_draw_item(i);
+}
+
+static void m_close(void)
+{
+	if (menu)
+		GrDestroyWindow(menu);
+	menu = 0;
+	m_bar = -1;
+}
+
+static void m_open(const struct mitem *items, int n, int x, int y, int bar)
+{
+	int i, w, h;
+
+	m_close();
+	m_items = items;
+	m_n = n;
+	m_sel = -1;
+	m_bar = bar;
+	m_w = 100;
+	for (i = 0; i < n; i++) {
+		if (!items[i].label)
+			continue;
+		w = text_width(items[i].label) + 40 + (items[i].key ? text_width(items[i].key) + 16 : 0);
+		if (w > m_w)
+			m_w = w;
+	}
+	h = m_top(n) + 3;
+	if (x + m_w > win_w)
+		x = win_w - m_w;
+	if (y + h > win_h)
+		y = y - h > 0 ? y - h : win_h - h;
+	if (x < 0)
+		x = 0;
+	if (y < 0)
+		y = 0;
+	menu = GrNewWindow(win, x, y, m_w, h, 0, C_FACE, 0);
+	GrSelectEvents(menu, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+	               GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_MOTION);
+	GrMapWindow(menu);
+	GrRaiseWindow(menu);
+}
+
+static int m_hit(int y)
+{
+	int i;
+
+	for (i = 0; i < m_n; i++)
+		if (m_items[i].label && y >= m_top(i) && y < m_top(i) + MI_H)
+			return i;
+	return -1;
+}
+
+static void m_select(int i)
+{
+	int old = m_sel;
+
+	if (i == old)
+		return;
+	m_sel = i;
+	if (old >= 0)
+		m_draw_item(old);
+	if (i >= 0)
+		m_draw_item(i);
+}
+
+static void m_choose(int i)
+{
+	int c;
+
+	if (i < 0 || !item_on(&m_items[i]))
+		return;
+	c = m_items[i].cmd;
+	m_close();
+	command(c);
+}
+
+static void open_bar_menu(int b)
+{
+	static const struct {
+		const struct mitem *items;
+		int n;
+	} bars[3] = {
+		{ file_menu, NITEMS(file_menu) },
+		{ edit_menu, NITEMS(edit_menu) },
+		{ view_menu, NITEMS(view_menu) },
+	};
+
+	m_open(bars[b].items, bars[b].n, 4 + b * 40, MBAR_H - 1, b);
+}
+
+static void m_key(int ch)
+{
+	int i = m_sel, k;
+
+	if (ch == MWKEY_ESCAPE || ch == 27) {
+		m_close();
+		return;
+	}
+	if (ch == MWKEY_ENTER || ch == '\r') {
+		m_choose(m_sel);
+		return;
+	}
+	if ((ch == MWKEY_LEFT || ch == MWKEY_RIGHT) && m_bar >= 0) {
+		open_bar_menu((m_bar + (ch == MWKEY_LEFT ? 2 : 1)) % 3);
+		return;
+	}
+	if (ch != MWKEY_UP && ch != MWKEY_DOWN)
+		return;
+	for (k = 0; k < m_n; k++) {
+		i += ch == MWKEY_UP ? -1 : 1;
+		if (i < 0)
+			i = m_n - 1;
+		if (i >= m_n)
+			i = 0;
+		if (m_items[i].label && item_on(&m_items[i]))
+			break;
+	}
+	m_select(i);
+}
+
+/* ---------- mouse ---------- */
+
+/* which pane, and row (or -1 for the empty part), is at x, y */
+static int pane_at(int x, int y, int *row)
+{
+	int p, rows = list_rows();
+	int ly = LIST_Y + HEAD_H + 2;
+
+	for (p = 0; p < npanes(); p++) {
+		struct pane *pp = &panes[p];
+
+		if (x >= pp->x && x < pp->x + pp->w && y >= LIST_Y && y < ly + rows * ROW_H + 2) {
+			if (y < ly)
+				*row = -2;		/* the head */
+			else if (x >= pp->x + pp->w - 2 - SB_W)
+				*row = -3;		/* the scroll bar */
+			else {
+				int r = pp->top + (y - ly) / ROW_H;
+
+				*row = r < pp->n ? r : -1;
+			}
+			return p;
+		}
+	}
+	return -1;
+}
+
+static void scroll(int p, int by)
+{
+	struct pane *pp = &panes[p];
+	int rows = list_rows(), top = pp->top + by;
+
+	if (top > pp->n - rows)
+		top = pp->n - rows;
+	if (top < 0)
+		top = 0;
+	if (top != pp->top) {
+		pp->top = top;
+		draw_pane(p);
+	}
+}
+
+static void scrollbar_click(int p, int y)
+{
+	struct pane *pp = &panes[p];
+	int rows = list_rows();
+	int y0 = LIST_Y + HEAD_H + 2, h = rows * ROW_H;
+	int track = h - 2 * SB_W, th, ty;
+
+	if (y < y0 + SB_W) {
+		scroll(p, -1);
+		return;
+	}
+	if (y >= y0 + h - SB_W) {
+		scroll(p, 1);
+		return;
+	}
+	if (pp->n <= rows)
+		return;
+	th = track * rows / pp->n;
+	if (th < 8)
+		th = 8;
+	ty = y0 + SB_W + (long)(track - th) * pp->top / (pp->n - rows);
+	if (y < ty)
+		scroll(p, -rows);
+	else if (y >= ty + th)
+		scroll(p, rows);
+	else {
+		drag_pane = p;			/* drag the thumb */
+		drag_dy = y - ty;
+		GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		               GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN |
+		               GR_EVENT_MASK_CLOSE_REQ | GR_EVENT_MASK_UPDATE |
+		               GR_EVENT_MASK_MOUSE_MOTION);
+	}
+}
+
+#define WIN_EVENTS (GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
+	GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | \
+	GR_EVENT_MASK_CLOSE_REQ | GR_EVENT_MASK_UPDATE)
+
+static void thumb_drag(int y)
+{
+	struct pane *pp = &panes[drag_pane];
+	int rows = list_rows();
+	int y0 = LIST_Y + HEAD_H + 2, h = rows * ROW_H;
+	int track = h - 2 * SB_W, th, top;
+
+	if (pp->n <= rows)
+		return;
+	th = track * rows / pp->n;
+	if (th < 8)
+		th = 8;
+	if (track - th <= 0)
+		return;
+	top = (long)(y - drag_dy - y0 - SB_W) * (pp->n - rows) / (track - th);
+	scroll(drag_pane, top - pp->top);
+}
+
+static void button_down(GR_EVENT_BUTTON *e)
+{
+	int x = e->x, y = e->y, p, row, i;
+	int right = (e->changebuttons & GR_BUTTON_R) != 0;
+
+	GrSetFocus(win);
+	if (e->changebuttons & (GR_BUTTON_SCROLLUP | GR_BUTTON_SCROLLDN)) {
+		p = pane_at(x, y, &row);
+		if (p >= 0)
+			scroll(p, (e->changebuttons & GR_BUTTON_SCROLLUP) ? -3 : 3);
+		return;
+	}
+	if (menu) {
+		m_close();
+		if (y < MBAR_H)
+			return;
+	}
+	if (y < MBAR_H) {				/* menu bar */
+		i = (x - 4) / 40;
+		if (x >= 4 && i < 3)
+			open_bar_menu(i);
+		return;
+	}
+	if (y < TAB_Y) {				/* Up button */
+		if (in_rect(x, y, UP_X, TOOL_Y + 2, UP_W, 22))
+			go_up(act);
+		else if (x >= UP_X + UP_W + 6)
+			command(C_GOTO);	/* the path box */
+		return;
+	}
+	if (y < LIST_Y) {				/* tabs */
+		for (i = 0; i < ntabs; i++)
+			if (x >= tab_x(i) && x < tab_x(i) + tab_w(i))
+				break;
+		if (i < ntabs) {
+			switch_tab(i);
+			if (right)
+				m_open(tab_menu, NITEMS(tab_menu), x, y, -1);
+		} else if (ntabs < MAXTABS && x >= tab_x(ntabs) && x < tab_x(ntabs) + 22)
+			new_tab();
+		return;
+	}
+	p = pane_at(x, y, &row);
+	if (p < 0)
+		return;
+	set_active(p);
+	if (row == -3) {
+		scrollbar_click(p, y);
+		return;
+	}
+	if (row == -2)
+		return;
+	if (row >= 0) {
+		if (!right && row == last_row && p == last_pane &&
+		    e->time - last_time < 500) {
+			last_row = -1;
+			open_entry(p, row, 0);
+			return;
+		}
+		select_row(p, row);
+		last_row = row;
+		last_pane = p;
+		last_time = e->time;
+		if (right)
+			m_open(strcmp(panes[p].e[row].name, "..") ? item_menu : space_menu,
+			       strcmp(panes[p].e[row].name, "..") ? NITEMS(item_menu) : NITEMS(space_menu),
+			       x, y, -1);
+	} else if (right)
+		m_open(space_menu, NITEMS(space_menu), x, y, -1);
+}
+
+/* ---------- keys ---------- */
+
+static void key_down(int ch)
+{
+	struct pane *pp = &panes[act];
+	int rows = list_rows(), i, k, c;
+
+	if (dlg) {
+		dlg_key(ch);
+		return;
+	}
+	if (menu) {
+		m_key(ch);
+		return;
+	}
+	status_msg[0] = '\0';
+	switch (ch) {
+	case MWKEY_UP:       select_row(act, pp->sel - 1); return;
+	case MWKEY_DOWN:     select_row(act, pp->sel + 1); return;
+	case MWKEY_PAGEUP:   select_row(act, pp->sel - rows + 1); return;
+	case MWKEY_PAGEDOWN: select_row(act, pp->sel + rows - 1); return;
+	case MWKEY_HOME:     select_row(act, 0); return;
+	case MWKEY_END:      select_row(act, pp->n - 1); return;
+	case MWKEY_ENTER: case '\n':
+		command(C_OPEN);
+		return;
+	case MWKEY_BACKSPACE:
+		go_up(act);
+		return;
+	case MWKEY_DELETE: case 127:
+		command(C_DELETE);
+		return;
+	case MWKEY_F2:       command(C_RENAME); return;
+	case MWKEY_F5:       command(C_REFRESH); return;
+	case MWKEY_F10:      open_bar_menu(0); return;
+	case MWKEY_TAB:
+		if (two)
+			set_active(!act);
+		return;
+	case 3:  command(C_COPY); return;	/* Ctrl+C */
+	case 24: command(C_CUT); return;	/* Ctrl+X */
+	case 22: command(C_PASTE); return;	/* Ctrl+V */
+	case 20: command(C_NEWTAB); return;	/* Ctrl+T */
+	case 23: command(C_CLOSETAB); return;	/* Ctrl+W */
+	case 12: command(C_GOTO); return;	/* Ctrl+L */
+	case MWKEY_ESCAPE:
+		return;
+	}
+	/* a letter: the next name that starts with it */
+	if (ch > ' ' && ch < 127) {
+		c = ch >= 'A' && ch <= 'Z' ? ch + 32 : ch;
+		for (k = 1; k <= pp->n; k++) {
+			i = (pp->sel + k) % pp->n;
+			if ((pp->e[i].name[0] | 32) == c) {
+				select_row(act, i);
+				break;
+			}
+		}
+	}
+}
+
+/* ---------- main ---------- */
+
+int main(int argc, char **argv)
+{
+	GR_EVENT ev;
+	GR_SCREEN_INFO si;
+	char start[PATHLEN], word[8];
+	int fd, n;
+
+	if (argc > 1 && argv[1][0] == '/')
+		strncpy(start, argv[1], PATHLEN - 1);
+	else if (!getcwd(start, PATHLEN) || !start[0])
+		strcpy(start, "/");
+	start[PATHLEN - 1] = '\0';
+	if (strcmp(start, "/") && start[strlen(start) - 1] == '/')
+		start[strlen(start) - 1] = '\0';
+
+	fd = open(PANES_FILE, O_RDONLY);
+	if (fd >= 0) {
+		n = read(fd, word, sizeof(word) - 1);
+		close(fd);
+		two = n >= 2 && word[0] == 'o' && word[1] == 'n';
+	}
+
+	if (GrOpen() < 0) {
+		fprintf(stderr, "sxfiles: can't open Nano-X\n");
+		return 1;
+	}
+	GrGetScreenInfo(&si);
+	if (win_w > si.cols - 20)
+		win_w = si.cols - 20;
+	if (win_h > si.rows - 60)
+		win_h = si.rows - 60;
+	init_lut();
+	gc = GrNewGC();
+	GrSetGCUseBackground(gc, GR_FALSE);
+	gcb = GrNewGC();
+	GrSetGCUseBackground(gcb, GR_FALSE);
+	{
+		GR_SIZE w, h, b;
+
+		GrGetGCTextSize(gc, "Ay", 2, GR_TFASCII, &w, &h, &b);
+		font_h = h;
+	}
+
+	ntabs = 1;
+	strcpy(tabs[0].path[0], start);
+	strcpy(tabs[0].path[1], "/");
+	tabs[0].act = 0;
+	layout();
+	show_tab(0);
+
+	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Files", GR_ROOT_WINDOW_ID,
+	                    -1, -1, win_w, win_h, C_FACE);
+	GrSelectEvents(win, WIN_EVENTS);
+	GrMapWindow(win);
+	GrSetFocus(win);
+	set_title();
+
+	for (;;) {
+		GrGetNextEvent(&ev);
+		switch (ev.type) {
+		case GR_EVENT_TYPE_EXPOSURE:
+			if (ev.exposure.wid == win)
+				draw_all();
+			else if (menu && ev.exposure.wid == menu)
+				m_draw();
+			else if (dlg && ev.exposure.wid == dlg)
+				dlg_draw();
+			break;
+		case GR_EVENT_TYPE_BUTTON_DOWN:
+			if (dlg)
+				break;			/* buttons work on release */
+			if (menu && ev.button.wid == menu)
+				break;			/* chosen on release */
+			button_down(&ev.button);
+			break;
+		case GR_EVENT_TYPE_BUTTON_UP:
+			if (dlg) {
+				if (ev.button.wid == dlg)
+					dlg_button(ev.button.x, ev.button.y);
+			} else if (drag_pane >= 0) {
+				drag_pane = -1;
+				GrSelectEvents(win, WIN_EVENTS);
+			} else if (menu && ev.button.wid == menu)
+				m_choose(m_hit(ev.button.y));
+			break;
+		case GR_EVENT_TYPE_MOUSE_MOTION:
+			if (drag_pane >= 0)
+				thumb_drag(ev.mouse.y);
+			else if (menu && ev.mouse.wid == menu) {
+				int i = m_hit(ev.mouse.y);
+
+				m_select(i >= 0 && item_on(&m_items[i]) ? i : -1);
+			}
+			break;
+		case GR_EVENT_TYPE_KEY_DOWN:
+			key_down(ev.keystroke.ch);
+			break;
+		case GR_EVENT_TYPE_UPDATE:
+			if (ev.update.wid == win && ev.update.utype == GR_UPDATE_SIZE &&
+			    (ev.update.width != win_w || ev.update.height != win_h)) {
+				win_w = ev.update.width;
+				win_h = ev.update.height;
+				m_close();
+				layout();
+				for (n = 0; n < npanes(); n++)
+					scroll_to_sel(n);
+				GrClearWindow(win, GR_TRUE);
+			}
+			break;
+		case GR_EVENT_TYPE_CLOSE_REQ:
+			GrClose();
+			return 0;
+		}
+	}
+}

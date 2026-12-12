@@ -557,6 +557,58 @@ static const char ic_colors16[] =
 	".....kkkkkk....."
 	"................";
 
+static const char ic_files32[] =
+	"................................"
+	"................................"
+	"................................"
+	"................................"
+	"................................"
+	".kkkkkkkkkkkkkk................."
+	".kyyyyyyyyyyyyk................."
+	".kyyykkkkkkkkkkkkkkkkkkkkkk....."
+	".kyyykwwwwwwwwwwwwwwwwwwwwk....."
+	".kkkkkwwwwwwwwwwwwwwwwwwwwk....."
+	".....kwwwwwwwwwwwwwwwwwwwwk....."
+	".....kwwBBBBBBBBBBBBBBBBwwk....."
+	".kkkkkkkkkkkkkkkkkkkkkkkkkkkkkk."
+	".kwwwwwwwwwwwwwwwwwwwwwwwwwwwwk."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kyyyyyyyyyyyyyyyyyyyyyyyyyyyok."
+	".kooooooooooooooooooooooooooook."
+	".kkkkkkkkkkkkkkkkkkkkkkkkkkkkkk."
+	"................................"
+	"................................"
+	"................................";
+
+static const char ic_files16[] =
+	"................"
+	"................"
+	"kkkkkkkk........"
+	"kyyyyyyk........"
+	"kkkkkkkkkkkkkkkk"
+	"kwwkkkkkkkkkkkwk"
+	"kyykwwwwwwwwwkyk"
+	"kyykwwwwwwwwwkyk"
+	"kyykwBBBBBBBwkyk"
+	"kyykwwwwwwwwwkyk"
+	"kyykwBBBBBBBwkyk"
+	"kyykwwwwwwwwwkyk"
+	"kyykwwwwwwwwwkyk"
+	"kookkkkkkkkkkkok"
+	"kkkkkkkkkkkkkkkk"
+	"................";
+
 /* Start menu banner, 16 pixels wide, text reads bottom to top */
 #define BANNER_H 73
 static const unsigned short banner_bits[BANNER_H] = {

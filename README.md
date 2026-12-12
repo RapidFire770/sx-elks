@@ -97,7 +97,7 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
 
 `sxdesk` (in `src/sxdesk/`) is a Windows 95 style shell for Nano-X:
 
-- Desktop with icons; double-click to open (Terminal, Text Editor,
+- Desktop with icons; double-click to open (Terminal, Files, Text Editor,
   Calculator, Image Viewer, Minesweeper). Arrow keys and Enter work after
   clicking the desktop; Space opens the Start menu.
 - Wallpaper: the Earth on a starry black desktop (default), Mountains (a
@@ -136,6 +136,18 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
   OK saves and closes, Apply saves, Cancel closes. sxset tells the desktop
   to read the files again with SIGUSR1 (sxdesk puts its process id in
   `SXDESK_PID`).
+- Files (`sxfiles [folder]`, desktop icon or Start > Programs): a file
+  manager with File, Edit and View menus, an Up button, the folder's path
+  (click it, or Ctrl+L, to type a folder), tabs (the "+" tab or Ctrl+T),
+  and a list with icons, names and sizes. Double-click opens: a folder in
+  place, a text file in the Text Editor, a `.jpg` in the Image Viewer, a
+  `.sh` script or a text-mode program in a Terminal, an `nx`/`sx` program
+  directly. Right-click a file for Open, Open with Text Editor, Cut, Copy,
+  Delete, Rename and Properties; right-click empty space for Paste, New
+  Folder, New Text File, Open Terminal Here and Refresh. Copy and Move work
+  on whole folders. View > Two Panes (off at first, remembered in
+  `/etc/sxfiles.panes`) shows two folders side by side, with Copy/Move to
+  Other Pane; Tab switches panes.
 - Every window gets Win95 colours and title bars (bold title, minimize and
   [X] buttons) from `patches/microwindows/0002-win95-window-look.patch` and
   `0004-win95-minimize.patch`. The maximize button is shown greyed out,
