@@ -75,6 +75,7 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
 | `tools/elks-remote.py` | run commands on / copy files to a networked SX-ELKS machine (telnet + FTP) |
 | `tools/flash-card.sh` | write the newest image (or a local one) to a CF card: lists only removable disks, asks you to confirm, verifies, adds the data partition, ejects |
 | `tools/expand-card.sh` | add a FAT32 data partition (mounted on `/data`) to the rest of a written CF card |
+| `tools/mkpkg.sh` | make a program package for `sxpkg` from a folder (`app.txt`, `bin/`, `lib/`) |
 | `patches/elks-viewer/` | bmpview fix, for when the OpenWatcom image viewers are added to the build |
 
 ## Startup and memory
@@ -143,7 +144,8 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
   place, a text file in the Text Editor, a `.jpg` in the Image Viewer, a
   `.sh` script or a text-mode program in a Terminal, an `nx`/`sx` program
   directly. Right-click a file for Open, Open with Text Editor, Cut, Copy,
-  Delete, Rename and Properties; right-click empty space for Paste, New
+  Delete, Rename and Properties (a `.tar` package: Install Program);
+  right-click empty space for Paste, New
   Folder, New Text File, Open Terminal Here and Refresh. Copy and Move work
   on whole folders. View > Two Panes (off at first, remembered in
   `/etc/sxfiles.panes`) shows two folders side by side, with Copy/Move to
@@ -192,6 +194,28 @@ desktop, `nxdsktop`, is still on the card.
   and MAC address, plus the `ne0=` line for `/bootopts`. Warns if the IRQ
   clashes with the touchpad (3) or the PS/2 mouse (12).
 - `netsetup`: network on/off at boot, and chip detection (see below).
+
+### Installing programs on the data partition
+
+The SX-ELKS partition can't grow past 64 MB (a MINIX v1 limit), so extra
+programs go on the FAT32 data partition, `/data`, which `flash-card.sh`
+adds on the rest of the card. `sxpkg` installs them from a package (a tar
+file):
+
+- `sxpkg install FILE.tar` (or right-click the file in Files > Install
+  Program, or double-click it): shows what it is, asks, and copies the
+  programs to `/data/bin` (on `PATH`) and their other files to
+  `/data/lib/<id>/`. Installing a newer package of the same program
+  updates it.
+- `sxpkg remove ID` and `sxpkg list`.
+- What is installed is in `/data/apps/<id>.app`. Start > Programs lists it
+  under a line at the bottom (text programs open in a Terminal); sxpkg tells
+  the desktop to read the list again.
+- `/root/pong.tar` is a sample package (the text-mode Pong game) to try it.
+- Packages are made with `tools/mkpkg.sh DIR OUT.tar`. DIR holds `app.txt`
+  (`id=pong`, `name=Pong`, `run=pong`, `term=yes`, `version=1.0`,
+  `about=...`), `bin/` and maybe `lib/`. Every name must be 8.3 and lower
+  case, because FAT on ELKS only makes short names.
 
 ## Network and remote access
 

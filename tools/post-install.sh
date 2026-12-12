@@ -33,5 +33,20 @@ fi
 # mount point for the FAT32 data partition (see /etc/mount.cfg)
 mkdir -p "$root/data"
 
+# programs installed on the data partition by sxpkg go in /data/bin
+sed -i 's|^export PATH=/bin:/usr/bin$|export PATH=/bin:/usr/bin:/data/bin|' "$root/etc/profile"
+grep -q '^export PATH=/bin:/usr/bin:/data/bin$' "$root/etc/profile"
+
+# a small sample package to try sxpkg with (right-click it in Files, or
+# sxpkg install /root/pong.tar): the text-mode Pong game as "pong"
+if [ -f "$root/bin/ttypong" ]; then
+    pkg=$(mktemp -d)
+    mkdir "$pkg/bin"
+    cp "$root/bin/ttypong" "$pkg/bin/pong"
+    printf 'id=pong\nname=Pong\nversion=1.0\nrun=pong\nterm=yes\nabout=Sample package: ttypong, the text-mode Pong game\n' > "$pkg/app.txt"
+    "$top/tools/mkpkg.sh" "$pkg" "$root/root/pong.tar"
+    rm -rf "$pkg"
+fi
+
 # the desktop autostart and the login hint are in /etc/profile
 # (patches/elks/0004-boot-to-desktop-and-tmp-ramdisk.patch)

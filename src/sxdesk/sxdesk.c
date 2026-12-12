@@ -36,6 +36,7 @@
 #include <unistd.h>
 #include <signal.h>
 #include <fcntl.h>
+#include <dirent.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/time.h>
@@ -86,7 +87,7 @@
 
 enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_RUNBOX,
 	A_SETTINGS, A_CALENDAR, A_REFRESH, A_OPEN_ICON, A_TASK_RESTORE,
-	A_TASK_MIN, A_TASK_CLOSE };
+	A_TASK_MIN, A_TASK_CLOSE, A_APP, A_APP_TERM };
 
 struct mitem {
 	const char *label;
@@ -154,11 +155,28 @@ static const struct mitem start_menu[] = {
 
 #define NITEMS(a)	((int)(sizeof(a) / sizeof((a)[0])))
 
-static const struct {
+/*
+ * Programs installed on the data partition by sxpkg: /data/apps/<id>.app
+ * files (name=, run=, term= lines). They are added to the end of the
+ * Programs menu, read at start and again on SIGUSR1 (sxpkg sends it).
+ */
+#define APPS_DIR	"/data/apps"
+#define APPS_BIN	"/data/bin/"
+#define MAXAPPS		12
+#define NPROGS		NITEMS(programs_menu)
+
+struct app {
+	char name[24];
+	char run[40];
+};
+static struct app apps[MAXAPPS];
+static struct mitem progs[NPROGS + 1 + MAXAPPS];
+
+static struct {
 	const struct mitem *items;
 	int n;
 } submenus[] = {
-	{ programs_menu, NITEMS(programs_menu) },
+	{ programs_menu, NPROGS },
 	{ settings_menu, NITEMS(settings_menu) },
 };
 
@@ -1173,6 +1191,105 @@ static void desk_select(int i)
 
 /* ---------- actions ---------- */
 
+/* start an installed program: run= names a program in /data/bin */
+static void run_app(const char *cmd, int term)
+{
+	char line[56];
+
+	snprintf(line, sizeof(line), APPS_BIN "%s", cmd);
+	if (term)
+		run("nxterm", line);
+	else if (strchr(line, ' '))
+		run_sh(line);
+	else
+		run(line, NULL);
+}
+
+/* "key=" from the text of an .app file */
+static void app_value(const char *text, const char *key, char *out, int max)
+{
+	int kl = strlen(key), n;
+	const char *p = text, *e;
+
+	out[0] = '\0';
+	while (*p) {
+		e = strchr(p, '\n');
+		if (!e)
+			e = p + strlen(p);
+		if (!strncmp(p, key, kl) && p[kl] == '=') {
+			p += kl + 1;
+			n = e - p;
+			if (n > 0 && p[n - 1] == '\r')
+				n--;
+			if (n >= max)
+				n = max - 1;
+			memcpy(out, p, n);
+			out[n] = '\0';
+			return;
+		}
+		p = *e ? e + 1 : e;
+	}
+}
+
+/* the Programs menu: the built-in ones, then what is installed on /data */
+static void load_apps(void)
+{
+	static char text[512];
+	char path[40], term[4];
+	struct mitem *it;
+	DIR *d;
+	struct dirent *de;
+	int n, fd, i, k, napps = 0;
+
+	memcpy(progs, programs_menu, sizeof(programs_menu));
+	submenus[0].items = progs;
+	submenus[0].n = NPROGS;
+	d = opendir(APPS_DIR);
+	if (!d)
+		return;
+	while ((de = readdir(d)) != NULL && napps < MAXAPPS) {
+		n = strlen(de->d_name);
+		if (n < 5 || n > 12 || strcmp(de->d_name + n - 4, ".app"))
+			continue;
+		snprintf(path, sizeof(path), APPS_DIR "/%s", de->d_name);
+		fd = open(path, O_RDONLY);
+		if (fd < 0)
+			continue;
+		n = read(fd, text, sizeof(text) - 1);
+		close(fd);
+		text[n > 0 ? n : 0] = '\0';
+		it = &progs[NPROGS + 1 + napps];
+		app_value(text, "name", apps[napps].name, sizeof(apps[0].name));
+		app_value(text, "run", apps[napps].run, sizeof(apps[0].run));
+		app_value(text, "term", term, sizeof(term));
+		if (!apps[napps].run[0])
+			continue;
+		if (!apps[napps].name[0])
+			strcpy(apps[napps].name, apps[napps].run);
+		it->label = apps[napps].name;
+		it->icon = term[0] == 'y' ? ic_terminal16 : ic_app16;
+		it->act = term[0] == 'y' ? A_APP_TERM : A_APP;
+		it->sub = 0;
+		it->arg = apps[napps].run;
+		napps++;
+	}
+	closedir(d);
+	if (!napps)
+		return;
+	/* sorted by name */
+	it = &progs[NPROGS + 1];
+	for (i = 1; i < napps; i++)
+		for (k = i; k > 0 && strcmp(it[k - 1].label, it[k].label) > 0; k--) {
+			struct mitem t = it[k - 1];
+
+			it[k - 1] = it[k];
+			it[k] = t;
+		}
+	memset(&progs[NPROGS], 0, sizeof(progs[0]));
+	progs[NPROGS].act = A_SEP;
+	submenus[0].n = NPROGS + 1 + napps;
+}
+
 static void open_dialog(void);
 static void open_runbox(void);
 static void open_calendar(void);
@@ -1215,6 +1332,10 @@ static void do_action(char act, const char *arg)
 	case A_TASK_CLOSE:
 		task_action(act);
 		break;
+	case A_APP:
+	case A_APP_TERM:
+		run_app(arg, act == A_APP_TERM);
+		break;
 	}
 }
 
@@ -1232,6 +1353,7 @@ static void reload_settings(void)
 	reload_wanted = 0;
 	close_menu(0);
 	load_settings();
+	load_apps();			/* sxpkg installed or removed one */
 	open_wallpaper();
 	GrClearArea(desk, 0, 0, scr_w, scr_h - BAR_H, GR_TRUE);
 	draw_tray();			/* the time zone may have changed */
@@ -2342,6 +2464,7 @@ int main(int argc, char **argv)
 		putenv(env);
 	}
 	load_settings();
+	load_apps();
 	open_wallpaper();
 
 	gc = GrNewGC();
