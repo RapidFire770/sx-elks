@@ -469,10 +469,14 @@ static void log_line(char *out, int max)
 {
 	char buf[256], *p, *e;
 	int fd = open(LOG_FILE, O_RDONLY), n;
+	long end;
 
 	out[0] = '\0';
 	if (fd < 0)
 		return;
+	/* the end of the log: a System Update lists every file first */
+	end = lseek(fd, 0L, SEEK_END);
+	lseek(fd, end > (long)sizeof(buf) - 1 ? end - (long)(sizeof(buf) - 1) : 0L, SEEK_SET);
 	n = read(fd, buf, sizeof(buf) - 1);
 	close(fd);
 	if (n <= 0)
