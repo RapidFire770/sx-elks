@@ -117,6 +117,9 @@ static int last_pane = -1, last_row = -1;
 
 /* scroll bar thumb drag */
 static int drag_pane = -1, drag_dy;
+/* scroll bar arrow or track held down: it repeats */
+static int rep_pane = -1, rep_by, rep_count;
+static int scr_cols, scr_rows;		/* screen size */
 
 static char status_msg[64];
 
@@ -804,10 +807,84 @@ static void set_active(int p)
 	set_title();
 }
 
+/*
+ * Is this part of the window (window coordinates) on the screen and not
+ * under another window or a menu? Then what is drawn there can be moved
+ * with GrCopyArea; otherwise the copy would pick up the other window.
+ */
+static int area_clear(int x, int y, int w, int h)
+{
+	GR_WINDOW_INFO wi;
+	GR_WINDOW_ID id, top;
+	int ax = x, ay = y, b;
+
+	GrGetWindowInfo(win, &wi);
+	for (id = wi.child; id; id = wi.sibling) {	/* our menus, dialogs */
+		GrGetWindowInfo(id, &wi);
+		if (wi.realized && wi.x < x + w && wi.x + wi.width > x &&
+		    wi.y < y + h && wi.y + wi.height > y)
+			return 0;
+	}
+	for (id = win;; id = wi.parent) {		/* to screen coordinates */
+		GrGetWindowInfo(id, &wi);
+		ax += wi.x;
+		ay += wi.y;
+		if (!wi.parent || wi.parent == GR_ROOT_WINDOW_ID)
+			break;
+	}
+	top = id;
+	if (ax < 0 || ay < 0 || ax + w > scr_cols || ay + h > scr_rows)
+		return 0;
+	/* the root's children, top first, down to our frame */
+	GrGetWindowInfo(GR_ROOT_WINDOW_ID, &wi);
+	for (id = wi.child; id && id != top; id = wi.sibling) {
+		GrGetWindowInfo(id, &wi);
+		b = wi.bordersize;
+		if (wi.realized && wi.x - b < ax + w && wi.x + wi.width + b > ax &&
+		    wi.y - b < ay + h && wi.y + wi.height + b > ay)
+			return 0;
+	}
+	return id == top;
+}
+
+/*
+ * Show the list from row 'top'. A small move copies the rows still shown
+ * up or down and draws only the new ones, much quicker than redrawing
+ * every row with its icon.
+ */
+static void set_top(int p, int top)
+{
+	struct pane *pp = &panes[p];
+	int rows = list_rows(), by = top - pp->top, i;
+	int x = pp->x + 2, y0 = LIST_Y + HEAD_H + 2, w = pp->w - 4 - SB_W;
+
+	if (!by)
+		return;
+	if (by >= rows || -by >= rows || !area_clear(x, y0, w, rows * ROW_H)) {
+		pp->top = top;
+		draw_pane(p);
+		return;
+	}
+	if (by > 0)
+		GrCopyArea(win, gc, x, y0, w, (rows - by) * ROW_H,
+		           win, x, y0 + by * ROW_H, MWROP_COPY);
+	else
+		GrCopyArea(win, gc, x, y0 - by * ROW_H, w, (rows + by) * ROW_H,
+		           win, x, y0, MWROP_COPY);
+	pp->top = top;
+	if (by > 0)
+		for (i = top + rows - by; i < top + rows; i++)
+			draw_row(p, i);
+	else
+		for (i = top; i < top - by; i++)
+			draw_row(p, i);
+	draw_scrollbar(p);
+}
+
 static void select_row(int p, int i)
 {
 	struct pane *pp = &panes[p];
-	int old = pp->sel, oldtop = pp->top;
+	int old = pp->sel, oldtop = pp->top, top;
 
 	if (i < 0)
 		i = 0;
@@ -816,12 +893,11 @@ static void select_row(int p, int i)
 	pp->sel = i;
 	scroll_to_sel(p);
 	status_msg[0] = '\0';
-	if (pp->top != oldtop)
-		draw_pane(p);
-	else {
-		draw_row(p, old);
-		draw_row(p, i);
-	}
+	top = pp->top;
+	pp->top = oldtop;
+	draw_row(p, old);		/* not selected now */
+	set_top(p, top);
+	draw_row(p, i);
 	draw_status();
 }
 
@@ -1834,10 +1910,7 @@ static void scroll(int p, int by)
 		top = pp->n - rows;
 	if (top < 0)
 		top = 0;
-	if (top != pp->top) {
-		pp->top = top;
-		draw_pane(p);
-	}
+	set_top(p, top);
 }
 
 static void scrollbar_click(int p, int y)
@@ -1847,11 +1920,16 @@ static void scrollbar_click(int p, int y)
 	int y0 = LIST_Y + HEAD_H + 2, h = rows * ROW_H;
 	int track = h - 2 * SB_W, th, ty;
 
+	rep_count = 0;
 	if (y < y0 + SB_W) {
+		rep_pane = p;			/* held, it repeats */
+		rep_by = -1;
 		scroll(p, -1);
 		return;
 	}
 	if (y >= y0 + h - SB_W) {
+		rep_pane = p;
+		rep_by = 1;
 		scroll(p, 1);
 		return;
 	}
@@ -1861,11 +1939,15 @@ static void scrollbar_click(int p, int y)
 	if (th < 8)
 		th = 8;
 	ty = y0 + SB_W + (long)(track - th) * pp->top / (pp->n - rows);
-	if (y < ty)
+	if (y < ty) {
+		rep_pane = p;
+		rep_by = -rows;
 		scroll(p, -rows);
-	else if (y >= ty + th)
+	} else if (y >= ty + th) {
+		rep_pane = p;
+		rep_by = rows;
 		scroll(p, rows);
-	else {
+	} else {
 		drag_pane = p;			/* drag the thumb */
 		drag_dy = y - ty;
 		GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
@@ -2065,6 +2147,8 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	GrGetScreenInfo(&si);
+	scr_cols = si.cols;
+	scr_rows = si.rows;
 	if (win_w > si.cols - 20)
 		win_w = si.cols - 20;
 	if (win_h > si.rows - 60)
@@ -2096,8 +2180,17 @@ int main(int argc, char **argv)
 	set_title();
 
 	for (;;) {
-		GrGetNextEvent(&ev);
+		if (rep_pane >= 0)	/* a scroll arrow held: wait, then repeat */
+			GrGetNextEventTimeout(&ev, rep_count ? 50L : 350L);
+		else
+			GrGetNextEvent(&ev);
 		switch (ev.type) {
+		case GR_EVENT_TYPE_TIMEOUT:
+			if (rep_pane >= 0) {
+				rep_count++;
+				scroll(rep_pane, rep_by);
+			}
+			break;
 		case GR_EVENT_TYPE_EXPOSURE:
 			if (ev.exposure.wid == win)
 				draw_all();
@@ -2117,6 +2210,7 @@ int main(int argc, char **argv)
 			button_down(&ev.button);
 			break;
 		case GR_EVENT_TYPE_BUTTON_UP:
+			rep_pane = -1;
 			if (dlg) {
 				if (ev.button.wid == dlg)
 					dlg_button(ev.button.x, ev.button.y);
