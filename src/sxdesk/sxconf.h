@@ -9,6 +9,7 @@
  *   /etc/sxdesk.theme   colour scheme for title bars and highlights
  *   /etc/nxterm.look    Terminal colours (read by nxterm): white|black|green
  *   /etc/sxdesk.nettime set the clock from the internet at start: on|off
+ *   /etc/sxdesk.icons   the desktop icons: "column row name" lines
  *   /bootopts           the mouse (changed by the setmouse script) and the
  *                       time zone (TZ= line, e.g. TZ=EST5; ELKS's libc
  *                       reads only the hours, so no automatic summer time)

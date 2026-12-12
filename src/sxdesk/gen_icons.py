@@ -565,6 +565,66 @@ def trash16():
     return i
 
 
+def clock32():
+    i = Icon(32)
+    i.oval('l', 1, 1, 30, 30, outline='k')
+    i.oval('w', 4, 4, 27, 27, outline='d')
+    for (x, y) in ((15, 6), (15, 25), (6, 15), (25, 15)):
+        i.fill('k', x, y, x + 1, y + 1)
+    for (x, y) in ((20, 8), (23, 11), (23, 20), (20, 23), (11, 23), (8, 20), (8, 11), (11, 8)):
+        i.px('k', x, y)
+    i.line('k', 15, 9, 15, 16)             # hour hand
+    i.line('k', 16, 9, 16, 16)
+    i.line('k', 16, 16, 22, 16)            # minute hand
+    i.line('k', 16, 15, 22, 15)
+    i.line('R', 15, 16, 10, 21)            # second hand
+    i.fill('R', 15, 15, 16, 16)
+    return i
+
+
+def world32():
+    i = Icon(32)
+    i.oval('B', 1, 1, 30, 30, outline='b')
+    i.poly('G', [(6, 6), (13, 4), (16, 9), (12, 13), (14, 19), (10, 25), (6, 18), (4, 11)],
+           outline='g')
+    i.poly('G', [(20, 7), (26, 11), (27, 18), (22, 23), (18, 16)], outline='g')
+    i.fill('w', 8, 5, 11, 6)
+    return i
+
+
+def tetris32():
+    i = Icon(32)
+    def blk(c, x, y):
+        i.fill(c, x, y, x + 8, y + 8)
+        i.line('w', x, y, x + 7, y)
+        i.line('w', x, y, x, y + 7)
+        i.line('k', x + 8, y, x + 8, y + 8)
+        i.line('k', x, y + 8, x + 8, y + 8)
+    blk('R', 2, 3)
+    blk('R', 11, 3)
+    blk('R', 11, 12)
+    blk('y', 20, 12)
+    blk('B', 2, 21)
+    blk('B', 11, 21)
+    blk('B', 20, 21)
+    return i
+
+
+def app32():
+    """a plain program window, for programs without their own icon"""
+    i = Icon(32)
+    i.fill('w', 2, 5, 29, 27)
+    i.fill('b', 2, 5, 29, 9)
+    i.box('k', 1, 4, 30, 28)
+    i.line('d', 2, 29, 31, 29)
+    i.line('d', 31, 5, 31, 29)
+    i.bevel(25, 6, 28, 8)
+    i.fill('l', 4, 12, 27, 13)
+    i.fill('l', 4, 16, 20, 17)
+    i.fill('l', 4, 20, 24, 21)
+    return i
+
+
 # file manager icons go to fileicons.h, not icons.h
 FILE_ICONS = [
     ('folder16', folder16), ('upfolder16', upfolder16), ('doc16', doc16),
@@ -586,6 +646,8 @@ ICONS = [
     ('files32', files32), ('files16', files16),
     ('store32', store32), ('store16', store16),
     ('trash32', trash32), ('trash16', trash16),
+    ('clock32', clock32), ('world32', world32), ('tetris32', tetris32),
+    ('app32', app32),
 ]
 
 

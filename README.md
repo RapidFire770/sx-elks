@@ -99,8 +99,12 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
 `sxdesk` (in `src/sxdesk/`) is a Windows 95 style shell for Nano-X:
 
 - Desktop with icons; double-click to open (Terminal, Files, Text Editor,
-  Calculator, Image Viewer, Minesweeper). Arrow keys and Enter work after
-  clicking the desktop; Space opens the Start menu.
+  Calculator, Image Viewer, Minesweeper, Store, Trash). Arrow keys and Enter
+  work after clicking the desktop; Space opens the Start menu. Drag an icon
+  to move it (onto another icon to swap them). Right-click the desktop for
+  Add Icon (any program, installed ones too) and Line Up Icons, or an icon
+  for Remove from Desktop. The icons are kept in `/etc/sxdesk.icons`
+  ("column row name" lines; delete the file for the starting set).
 - Wallpaper: the Earth on a starry black desktop (default), Mountains (a
   full-screen night scene), Logo, or none. Wallpapers are `.sxw` files in
   `/lib/sxdesk/`, made by `src/sxdesk/mkwall.py` and `mkart.py` (16

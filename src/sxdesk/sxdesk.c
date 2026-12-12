@@ -87,7 +87,8 @@
 
 enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_RUNBOX,
 	A_SETTINGS, A_CALENDAR, A_REFRESH, A_OPEN_ICON, A_TASK_RESTORE,
-	A_TASK_MIN, A_TASK_CLOSE, A_APP, A_APP_TERM, A_TRASH };
+	A_TASK_MIN, A_TASK_CLOSE, A_APP, A_APP_TERM, A_TRASH, A_ADD_ICON,
+	A_REMOVE_ICON, A_LINE_UP, A_NONE };
 
 struct mitem {
 	const char *label;
@@ -123,6 +124,8 @@ static const struct mitem settings_menu[] = {
 /* right-click on the desktop, on a desktop icon, on a taskbar button */
 static const struct mitem desk_menu[] = {
 	{ "Open Terminal",  ic_terminal16, A_RUN,      0, "nxterm" },
+	{ "Add Icon",       ic_app16,      A_SUB,      2, NULL },
+	{ "Line Up Icons",  NULL,          A_LINE_UP,  0, NULL },
 	{ "Refresh",        NULL,          A_REFRESH,  0, NULL },
 	{ NULL,             NULL,          A_SEP,      0, NULL },
 	{ "Properties",     ic_desktop16,  A_SETTINGS, 0, "desktop" },
@@ -130,6 +133,8 @@ static const struct mitem desk_menu[] = {
 
 static const struct mitem icon_menu[] = {
 	{ "Open",           NULL,          A_OPEN_ICON, 0, NULL },
+	{ NULL,             NULL,          A_SEP,       0, NULL },
+	{ "Remove from Desktop", NULL,     A_REMOVE_ICON, 0, NULL },
 };
 
 static const struct mitem task_menu[] = {
@@ -173,37 +178,63 @@ struct app {
 static struct app apps[MAXAPPS];
 static struct mitem progs[NPROGS + 1 + MAXAPPS];
 
+/* desktop right-click > Add Icon: the programs that have no icon yet */
+#define NKNOWN		11
+static struct mitem add_menu[NKNOWN + MAXAPPS];
+
 static struct {
 	const struct mitem *items;
 	int n;
 } submenus[] = {
 	{ programs_menu, NPROGS },
 	{ settings_menu, NITEMS(settings_menu) },
+	{ add_menu, 0 },
 };
 
 struct dicon {
 	const char *label;
 	const char *icon;	/* 32x32 art */
+	const char *icon16;	/* for the Add Icon menu */
 	char act;
 	const char *arg;
 };
 
-static const struct dicon desk_icons[] = {
-	{ "Terminal",     ic_terminal32, A_RUN,   "nxterm" },
-	{ "Files",        ic_files32,    A_RUN,   "sxfiles" },
-	{ "Text Editor",  ic_editor32,   A_RUN,   "nxedit" },
-	{ "Calculator",   ic_calc32,     A_RUN,   "nxcalc" },
-	{ "Image Viewer", ic_image32,    A_IMAGE, NULL },
-	{ "Minesweeper",  ic_mine32,     A_RUN,   "nxmine" },
-	{ "Store",        ic_store32,    A_RUN,   "sxstore" },
-	{ "Trash",        ic_trash32,    A_TRASH, NULL },
+/*
+ * Programs that can have a desktop icon, besides those installed on /data.
+ * The first NDEFAULT are on a new desktop. The user's icons and where they
+ * are on the desktop are kept in ICONS_FILE, one "column row name" line
+ * each.
+ */
+static const struct dicon known_icons[NKNOWN] = {
+	{ "Terminal",     ic_terminal32, ic_terminal16, A_RUN,   "nxterm" },
+	{ "Files",        ic_files32,    ic_files16,    A_RUN,   "sxfiles" },
+	{ "Text Editor",  ic_editor32,   ic_editor16,   A_RUN,   "nxedit" },
+	{ "Calculator",   ic_calc32,     ic_calc16,     A_RUN,   "nxcalc" },
+	{ "Image Viewer", ic_image32,    ic_image16,    A_IMAGE, NULL },
+	{ "Minesweeper",  ic_mine32,     ic_mine16,     A_RUN,   "nxmine" },
+	{ "Store",        ic_store32,    ic_store16,    A_RUN,   "sxstore" },
+	{ "Trash",        ic_trash32,    ic_trash16,    A_TRASH, NULL },
+	{ "Clock",        ic_clock32,    ic_clock16,    A_RUN,   "nxclock" },
+	{ "World Map",    ic_world32,    ic_world16,    A_RUN,   "nxworld" },
+	{ "Tetris",       ic_tetris32,   ic_tetris16,   A_RUN,   "nxtetris" },
 };
-#define NDICONS		NITEMS(desk_icons)
+#define NDEFAULT	8
+#define ICONS_FILE	"/etc/sxdesk.icons"	/* see sxconf.h */
+#define MAXICONS	(NKNOWN + MAXAPPS)
+
+struct dslot {
+	struct dicon d;
+	signed char col, row;	/* its place on the desktop grid */
+};
+static struct dslot icons[MAXICONS];
+static int nicons;
 
 static const char help_text[] =
 	"SX-ELKS desktop\n"
 	"\n"
 	"Double-click a desktop icon to open it.\n"
+	"Drag icons to move them. Right-click the\n"
+	"desktop to add one, an icon to remove it.\n"
 	"Files shows your folders; right-click a\n"
 	"file for Copy, Delete, Rename and more.\n"
 	"Start > Programs lists every program.\n"
@@ -1134,22 +1165,30 @@ static void draw_bar(void)
 
 /* ---------- desktop ---------- */
 
+static int grid_rows(void)
+{
+	return (scr_h - BAR_H - 8) / CELL_H;
+}
+
+static int grid_cols(void)
+{
+	return (scr_w - 8) / CELL_W;
+}
+
 static void icon_cell(int i, int *x, int *y)
 {
-	int per_col = (scr_h - BAR_H - 8) / CELL_H;
-
-	*x = 4 + (i / per_col) * CELL_W;
-	*y = 4 + (i % per_col) * CELL_H;
+	*x = 4 + icons[i].col * CELL_W;
+	*y = 4 + icons[i].row * CELL_H;
 }
 
 static void draw_desk_icon(int i)
 {
 	int x, y, tw, tx;
-	const char *s = desk_icons[i].label;
+	const char *s = icons[i].d.label;
 
 	icon_cell(i, &x, &y);
 	fill(desk, desk_col, x, y + ICON_TOP + 34, CELL_W, 16);
-	draw_art(desk, x + (CELL_W - 32) / 2, y + ICON_TOP, 32, desk_icons[i].icon);
+	draw_art(desk, x + (CELL_W - 32) / 2, y + ICON_TOP, 32, icons[i].d.icon);
 	tw = text_width(s);
 	tx = x + (CELL_W - tw) / 2;
 	if (i == desk_sel) {
@@ -1164,7 +1203,7 @@ static void draw_desk(int ex, int ey, int ew, int eh)
 	int i, x, y;
 
 	draw_wallpaper(ex, ey, ew, eh);
-	for (i = 0; i < NDICONS; i++) {
+	for (i = 0; i < nicons; i++) {
 		icon_cell(i, &x, &y);
 		if (x < ex + ew && x + CELL_W > ex && y < ey + eh && y + CELL_H > ey)
 			draw_desk_icon(i);
@@ -1175,7 +1214,7 @@ static int desk_hit(int px, int py)
 {
 	int i, x, y;
 
-	for (i = 0; i < NDICONS; i++) {
+	for (i = 0; i < nicons; i++) {
 		icon_cell(i, &x, &y);
 		if (in_rect(px, py, x + (CELL_W - 36) / 2, y + ICON_TOP - 2, 36, 36) ||
 		    in_rect(px, py, x, y + ICON_TOP + 34, CELL_W, 16))
@@ -1189,10 +1228,345 @@ static void desk_select(int i)
 	int old = desk_sel;
 
 	desk_sel = i;
-	if (old >= 0 && old != i)
+	if (old >= 0 && old != i && old < nicons)
 		draw_desk_icon(old);
 	if (i >= 0)
 		draw_desk_icon(i);
+}
+
+/* ---------- the user's desktop icons ---------- */
+
+static int icon_at(int col, int row)
+{
+	int i;
+
+	for (i = 0; i < nicons; i++)
+		if (icons[i].col == col && icons[i].row == row)
+			return i;
+	return -1;
+}
+
+/* the first empty place, down the columns from the top left */
+static int free_cell(int *col, int *row)
+{
+	int c, r;
+
+	for (c = 0; c < grid_cols(); c++)
+		for (r = 0; r < grid_rows(); r++)
+			if (icon_at(c, r) < 0) {
+				*col = c;
+				*row = r;
+				return 1;
+			}
+	return 0;
+}
+
+/* keyboard order: down each column, then the next column */
+static void sort_icons(void)
+{
+	int i, k;
+
+	for (i = 1; i < nicons; i++)
+		for (k = i; k > 0 && (icons[k - 1].col > icons[k].col ||
+		    (icons[k - 1].col == icons[k].col &&
+		     icons[k - 1].row > icons[k].row)); k--) {
+			struct dslot t = icons[k - 1];
+
+			icons[k - 1] = icons[k];
+			icons[k] = t;
+			if (desk_sel == k)
+				desk_sel = k - 1;
+			else if (desk_sel == k - 1)
+				desk_sel = k;
+		}
+}
+
+/* a program by its name: a built-in one, or one installed on /data */
+static int find_program(const char *name, struct dicon *d)
+{
+	int i;
+
+	for (i = 0; i < NKNOWN; i++)
+		if (!strcmp(known_icons[i].label, name)) {
+			*d = known_icons[i];
+			return 1;
+		}
+	for (i = NPROGS + 1; i < submenus[0].n; i++)
+		if (!strcmp(progs[i].label, name)) {
+			d->label = progs[i].label;
+			d->icon = ic_app32;
+			d->icon16 = progs[i].icon;
+			d->act = progs[i].act;
+			d->arg = progs[i].arg;
+			return 1;
+		}
+	return 0;
+}
+
+static int has_icon(const char *name)
+{
+	int i;
+
+	for (i = 0; i < nicons; i++)
+		if (!strcmp(icons[i].d.label, name))
+			return 1;
+	return 0;
+}
+
+/* add an icon at col, row; -1 for the first empty place */
+static int add_icon(const char *name, int col, int row)
+{
+	struct dslot *ds;
+
+	if (nicons >= MAXICONS || has_icon(name))
+		return -1;
+	if (col < 0 || row < 0 || col >= grid_cols() || row >= grid_rows() ||
+	    icon_at(col, row) >= 0)
+		if (!free_cell(&col, &row))
+			return -1;
+	ds = &icons[nicons];
+	if (!find_program(name, &ds->d))
+		return -1;
+	ds->col = col;
+	ds->row = row;
+	return nicons++;
+}
+
+static void save_icons(void)
+{
+	char line[40];
+	int fd, i, n;
+
+	fd = open(ICONS_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return;
+	for (i = 0; i < nicons; i++) {
+		n = snprintf(line, sizeof(line), "%d %d %s\n",
+			icons[i].col, icons[i].row, icons[i].d.label);
+		write(fd, line, n);
+	}
+	close(fd);
+}
+
+/* ICONS_FILE, or the first NDEFAULT programs on a new desktop */
+static void load_icons(void)
+{
+	static char text[MAXICONS * 28];
+	char *p, *e;
+	int fd, n, col, row;
+
+	nicons = 0;
+	desk_sel = -1;
+	fd = open(ICONS_FILE, O_RDONLY);
+	if (fd < 0) {
+		for (n = 0; n < NDEFAULT; n++)
+			add_icon(known_icons[n].label, -1, -1);
+		return;
+	}
+	n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	text[n > 0 ? n : 0] = '\0';
+	for (p = text; *p; p = e) {
+		e = strchr(p, '\n');
+		if (e)
+			*e++ = '\0';
+		else
+			e = p + strlen(p);
+		if (*p < '0' || *p > '9')
+			continue;
+		col = atoi(p);
+		while (*p && *p != ' ')
+			p++;
+		while (*p == ' ')
+			p++;
+		row = atoi(p);
+		while (*p && *p != ' ')
+			p++;
+		while (*p == ' ')
+			p++;
+		if (*p && p[strlen(p) - 1] == '\r')
+			p[strlen(p) - 1] = '\0';
+		/* a program that was removed has no icon now */
+		add_icon(p, col, row);
+	}
+	sort_icons();
+}
+
+/* the Add Icon submenu: every program without a desktop icon */
+static void build_add_menu(void)
+{
+	struct mitem *it = add_menu;
+	struct dicon d;
+	int i;
+
+	for (i = 0; i < NKNOWN + submenus[0].n; i++) {
+		const char *name;
+
+		if (i < NKNOWN)
+			name = known_icons[i].label;
+		else if (i - NKNOWN > NPROGS)
+			name = progs[i - NKNOWN].label;
+		else
+			continue;
+		if (has_icon(name) || !find_program(name, &d))
+			continue;
+		it->label = d.label;
+		it->icon = d.icon16;
+		it->act = A_ADD_ICON;
+		it->sub = 0;
+		it->arg = d.label;
+		it++;
+	}
+	if (it == add_menu) {
+		it->label = "(all are on the desktop)";
+		it->icon = NULL;
+		it->act = A_NONE;
+		it->sub = 0;
+		it->arg = NULL;
+		it++;
+	}
+	submenus[2].n = it - add_menu;
+}
+
+/* repaint the place an icon was */
+static void clear_cell(int col, int row)
+{
+	GrClearArea(desk, 4 + col * CELL_W, 4 + row * CELL_H, CELL_W, CELL_H,
+		GR_TRUE);
+}
+
+static int menu_col, menu_row;		/* where the desktop was right-clicked */
+
+static void icon_command(char act, const char *arg)
+{
+	int i, col, row;
+
+	switch (act) {
+	case A_ADD_ICON:
+		i = add_icon(arg, menu_col, menu_row);
+		if (i < 0)
+			return;
+		sort_icons();
+		save_icons();
+		desk_select(-1);
+		for (i = 0; i < nicons; i++)
+			if (!strcmp(icons[i].d.label, arg))
+				desk_select(i);
+		break;
+	case A_REMOVE_ICON:
+		if (menu_icon < 0 || menu_icon >= nicons)
+			return;
+		col = icons[menu_icon].col;
+		row = icons[menu_icon].row;
+		for (i = menu_icon; i < nicons - 1; i++)
+			icons[i] = icons[i + 1];
+		nicons--;
+		desk_sel = -1;
+		menu_icon = -1;
+		save_icons();
+		clear_cell(col, row);
+		break;
+	case A_LINE_UP:		/* close the gaps, in keyboard order */
+		sort_icons();
+		for (i = 0; i < nicons; i++) {
+			icons[i].col = i / grid_rows();
+			icons[i].row = i % grid_rows();
+		}
+		save_icons();
+		GrClearArea(desk, 0, 0, scr_w, scr_h - BAR_H, GR_TRUE);
+		break;
+	}
+}
+
+/*
+ * Dragging an icon: an outline (drawn with XOR, so drawing it again takes
+ * it away) shows the place it will go; let go to put it there. An icon
+ * that is there already swaps places with it.
+ */
+static int drag_icon = -1;		/* icon the left button went down on */
+static int dragging;			/* moved far enough to be a drag */
+static int drag_x0, drag_y0;
+static int drag_col, drag_row;		/* where the outline is */
+static GR_GC_ID gcx;
+
+static void drag_outline(void)
+{
+	int x = 4 + drag_col * CELL_W, y = 4 + drag_row * CELL_H;
+
+	GrRect(desk, gcx, x + (CELL_W - 36) / 2, y + ICON_TOP - 2, 36, 36);
+	GrRect(desk, gcx, x + 1, y + ICON_TOP + 34, CELL_W - 2, 16);
+}
+
+static void drag_events(int on)
+{
+	GrSelectEvents(desk, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN |
+		GR_EVENT_MASK_CLOSE_REQ | (on ? GR_EVENT_MASK_MOUSE_MOTION : 0));
+}
+
+static void drag_motion(int px, int py)
+{
+	int col, row, x, y;
+
+	if (drag_icon < 0)
+		return;
+	if (!dragging) {
+		if (abs(px - drag_x0) < 5 && abs(py - drag_y0) < 5)
+			return;
+		dragging = 1;
+		last_click_icon = -1;	/* not a double-click any more */
+		drag_col = -1;
+	}
+	icon_cell(drag_icon, &x, &y);
+	x += px - drag_x0;
+	y += py - drag_y0;
+	col = (x - 4 + CELL_W / 2) / CELL_W;
+	row = (y - 4 + CELL_H / 2) / CELL_H;
+	if (x < 4)
+		col = 0;
+	if (y < 4)
+		row = 0;
+	if (col >= grid_cols())
+		col = grid_cols() - 1;
+	if (row >= grid_rows())
+		row = grid_rows() - 1;
+	if (col == drag_col && row == drag_row)
+		return;
+	if (drag_col >= 0)
+		drag_outline();		/* take the old one away */
+	drag_col = col;
+	drag_row = row;
+	drag_outline();
+}
+
+static void drag_end(void)
+{
+	int i = drag_icon, k, oc, orow;
+
+	drag_icon = -1;
+	drag_events(0);
+	if (!dragging || i < 0)
+		return;
+	dragging = 0;
+	if (drag_col < 0)
+		return;
+	drag_outline();
+	oc = icons[i].col;
+	orow = icons[i].row;
+	if (drag_col == oc && drag_row == orow)
+		return;
+	k = icon_at(drag_col, drag_row);
+	if (k >= 0) {
+		icons[k].col = oc;
+		icons[k].row = orow;
+	}
+	icons[i].col = drag_col;
+	icons[i].row = drag_row;
+	desk_sel = i;
+	sort_icons();
+	save_icons();
+	clear_cell(oc, orow);
+	clear_cell(drag_col, drag_row);
 }
 
 /* ---------- actions ---------- */
@@ -1333,8 +1707,13 @@ static void do_action(char act, const char *arg)
 		update_tasks(1);
 		break;
 	case A_OPEN_ICON:
-		if (menu_icon >= 0)
-			do_action(desk_icons[menu_icon].act, desk_icons[menu_icon].arg);
+		if (menu_icon >= 0 && menu_icon < nicons)
+			do_action(icons[menu_icon].d.act, icons[menu_icon].d.arg);
+		break;
+	case A_ADD_ICON:
+	case A_REMOVE_ICON:
+	case A_LINE_UP:
+		icon_command(act, arg);
 		break;
 	case A_TASK_RESTORE:
 	case A_TASK_MIN:
@@ -1363,6 +1742,7 @@ static void reload_settings(void)
 	close_menu(0);
 	load_settings();
 	load_apps();			/* sxpkg installed or removed one */
+	load_icons();
 	open_wallpaper();
 	GrClearArea(desk, 0, 0, scr_w, scr_h - BAR_H, GR_TRUE);
 	draw_tray();			/* the time zone may have changed */
@@ -2244,6 +2624,9 @@ static void desk_button(GR_EVENT_BUTTON *e)
 	if (e->changebuttons & GR_BUTTON_R) {
 		/* a menu for the icon, or for the desktop */
 		menu_icon = i;
+		menu_col = (e->x - 4) / CELL_W;
+		menu_row = (e->y - 4) / CELL_H;
+		build_add_menu();
 		if (i >= 0)
 			open_menu(0, icon_menu, NITEMS(icon_menu), e->x, e->y);
 		else
@@ -2253,11 +2636,18 @@ static void desk_button(GR_EVENT_BUTTON *e)
 	if (i >= 0 && i == last_click_icon &&
 	    e->time - last_click_time < (GR_TIMEOUT)DCLICK_MS) {
 		last_click_icon = -1;
-		do_action(desk_icons[i].act, desk_icons[i].arg);
+		do_action(icons[i].d.act, icons[i].d.arg);
 		return;
 	}
 	last_click_icon = i;
 	last_click_time = e->time;
+	if (i >= 0 && (e->changebuttons & GR_BUTTON_L)) {
+		drag_icon = i;
+		dragging = 0;
+		drag_x0 = e->x;
+		drag_y0 = e->y;
+		drag_events(1);
+	}
 }
 
 static void desk_key(GR_KEY key)
@@ -2265,16 +2655,18 @@ static void desk_key(GR_KEY key)
 	switch (key) {
 	case MWKEY_UP:
 	case MWKEY_LEFT:
-		desk_select(desk_sel <= 0 ? NDICONS - 1 : desk_sel - 1);
+		if (nicons)
+			desk_select(desk_sel <= 0 ? nicons - 1 : desk_sel - 1);
 		break;
 	case MWKEY_DOWN:
 	case MWKEY_RIGHT:
-		desk_select(desk_sel < 0 ? 0 : (desk_sel + 1) % NDICONS);
+		if (nicons)
+			desk_select(desk_sel < 0 ? 0 : (desk_sel + 1) % nicons);
 		break;
 	case MWKEY_ENTER:
 	case '\n':
 		if (desk_sel >= 0)
-			do_action(desk_icons[desk_sel].act, desk_icons[desk_sel].arg);
+			do_action(icons[desk_sel].d.act, icons[desk_sel].d.arg);
 		break;
 	case ' ':			/* Space opens the Start menu */
 		open_menu(0, start_menu, NITEMS(start_menu), 0, 0);
@@ -2382,14 +2774,18 @@ static void handle(GR_EVENT *ev)
 		break;
 
 	case GR_EVENT_TYPE_BUTTON_UP:
-		if (dlg && ev->button.wid == dlg)
+		if (ev->button.wid == desk)
+			drag_end();
+		else if (dlg && ev->button.wid == dlg)
 			dlg_button_up(ev->button.x, ev->button.y);
 		else if (rdlg && ev->button.wid == rdlg)
 			run_button_up(ev->button.x, ev->button.y);
 		break;
 
 	case GR_EVENT_TYPE_MOUSE_MOTION:
-		if ((level = menu_level(ev->mouse.wid)) >= 0)
+		if (ev->mouse.wid == desk)
+			drag_motion(ev->mouse.x, ev->mouse.y);
+		else if ((level = menu_level(ev->mouse.wid)) >= 0)
 			menu_motion(level, ev->mouse.x, ev->mouse.y);
 		break;
 
@@ -2464,17 +2860,20 @@ int main(int argc, char **argv)
 	}
 	load_settings();
 	load_apps();
+	load_icons();
 	open_wallpaper();
 
 	gc = GrNewGC();
 	GrSetGCUseBackground(gc, GR_FALSE);
 	gcb = GrNewGC();
 	GrSetGCUseBackground(gcb, GR_FALSE);
+	gcx = GrNewGC();
+	GrSetGCForeground(gcx, GR_RGB(255, 255, 255));
+	GrSetGCMode(gcx, GR_MODE_XOR);
 
 	desk = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "desktop", GR_ROOT_WINDOW_ID,
 		0, 0, scr_w, scr_h - BAR_H, desk_col);
-	GrSelectEvents(desk, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-		GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+	drag_events(0);
 	bar = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "taskbar", GR_ROOT_WINDOW_ID,
 		0, scr_h - BAR_H, scr_w, BAR_H, C_FACE);
 	GrSelectEvents(bar, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
