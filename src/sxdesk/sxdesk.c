@@ -22,6 +22,10 @@
  * walking the root's children); clicking it brings the window to the
  * front, minimizes it if it already is in front, or restores it.
  *
+ * Right-click menus: on the desktop (Open Terminal, Refresh,
+ * Properties), on an icon (Open), on a taskbar button (Restore,
+ * Minimize, Close) and on the clock (Calendar, Date & Time settings).
+ *
  * Keys: with the Start menu open, Up/Down/Left/Right, Enter and Esc
  * work. In the Shut Down dialog, Up/Down pick, Enter is Yes, Esc is No.
  */
@@ -81,7 +85,8 @@
 /* ---------- actions ---------- */
 
 enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_RUNBOX,
-	A_SETTINGS, A_CALENDAR };
+	A_SETTINGS, A_CALENDAR, A_REFRESH, A_OPEN_ICON, A_TASK_RESTORE,
+	A_TASK_MIN, A_TASK_CLOSE };
 
 struct mitem {
 	const char *label;
@@ -110,6 +115,25 @@ static const struct mitem settings_menu[] = {
 	{ "Terminal",  ic_terminal16, A_SETTINGS, 0, "terminal" },
 	{ "Mouse",     ic_mouse16,    A_SETTINGS, 0, "mouse" },
 	{ "Date & Time", ic_clock16,  A_SETTINGS, 0, "datetime" },
+};
+
+/* right-click on the desktop, on a desktop icon, on a taskbar button */
+static const struct mitem desk_menu[] = {
+	{ "Open Terminal",  ic_terminal16, A_RUN,      0, "nxterm" },
+	{ "Refresh",        NULL,          A_REFRESH,  0, NULL },
+	{ NULL,             NULL,          A_SEP,      0, NULL },
+	{ "Properties",     ic_desktop16,  A_SETTINGS, 0, "desktop" },
+};
+
+static const struct mitem icon_menu[] = {
+	{ "Open",           NULL,          A_OPEN_ICON, 0, NULL },
+};
+
+static const struct mitem task_menu[] = {
+	{ "Restore",        NULL,          A_TASK_RESTORE, 0, NULL },
+	{ "Minimize",       NULL,          A_TASK_MIN,     0, NULL },
+	{ NULL,             NULL,          A_SEP,          0, NULL },
+	{ "Close",          NULL,          A_TASK_CLOSE,   0, NULL },
 };
 
 /* right-click on the clock */
@@ -198,6 +222,8 @@ static int hover_item;			/* item to open, or -1 to close */
 static unsigned long hover_due;
 
 static int desk_sel = -1;		/* selected desktop icon */
+static int menu_icon = -1;		/* icon a right-click menu is for */
+static int menu_task = -1;		/* taskbar button it is for */
 static int last_click_icon = -1;
 static GR_TIMEOUT last_click_time;
 
@@ -972,16 +998,52 @@ static void update_tasks(int force)
 	}
 }
 
-static void task_click(int px)
+/* the taskbar button at px, or -1 */
+static int task_at(int px)
 {
 	int bw = task_button_w();
 	int i;
-	struct task *t;
 
 	if (bw < 24 || px < TASK_X0)
-		return;
+		return -1;
 	i = (px - TASK_X0) / (bw + 3);
 	if (i >= ntasks || (px - TASK_X0) % (bw + 3) >= bw)
+		return -1;
+	return i;
+}
+
+/* Restore, Minimize or Close from a taskbar button's menu */
+static void task_action(char act)
+{
+	struct task *t;
+
+	if (menu_task < 0 || menu_task >= ntasks)
+		return;
+	t = &tasks[menu_task];
+	switch (act) {
+	case A_TASK_RESTORE:
+		GrMapWindow(t->cont);
+		GrRaiseWindow(t->cont);
+		GrSetFocus(t->client);
+		raise_bar();
+		break;
+	case A_TASK_MIN:
+		GrUnmapWindow(t->cont);
+		GrSetFocus(desk);
+		break;
+	case A_TASK_CLOSE:
+		GrCloseWindow(t->client);	/* the program is asked to close */
+		break;
+	}
+	update_tasks(1);
+}
+
+static void task_click(int px)
+{
+	int i = task_at(px);
+	struct task *t;
+
+	if (i < 0)
 		return;
 	t = &tasks[i];
 	if (!t->mapped) {			/* restore */
@@ -1090,6 +1152,7 @@ static void desk_select(int i)
 static void open_dialog(void);
 static void open_runbox(void);
 static void open_calendar(void);
+static void task_action(char act);
 
 static void do_action(char act, const char *arg)
 {
@@ -1114,6 +1177,19 @@ static void do_action(char act, const char *arg)
 		break;
 	case A_CALENDAR:
 		open_calendar();
+		break;
+	case A_REFRESH:
+		GrClearArea(desk, 0, 0, scr_w, scr_h - BAR_H, GR_TRUE);
+		update_tasks(1);
+		break;
+	case A_OPEN_ICON:
+		if (menu_icon >= 0)
+			do_action(desk_icons[menu_icon].act, desk_icons[menu_icon].arg);
+		break;
+	case A_TASK_RESTORE:
+	case A_TASK_MIN:
+	case A_TASK_CLOSE:
+		task_action(act);
 		break;
 	}
 }
@@ -1276,11 +1352,13 @@ static void open_menu(int level, const struct mitem *items, int n, int x, int y_
 	if (items == start_menu) {	/* above the Start button */
 		m->x = START_X;
 		m->y = scr_h - BAR_H - m->h + 1;
-	} else if (level == 0) {	/* a pop-up menu above x, y_anchor */
+	} else if (level == 0) {	/* a pop-up menu at x, y_anchor */
 		m->x = x;
-		m->y = y_anchor - m->h;
+		m->y = y_anchor;
 		if (m->x + m->w > scr_w)
 			m->x = scr_w - m->w;
+		if (m->y + m->h > scr_h - BAR_H)	/* no room below: above */
+			m->y = y_anchor - m->h;
 		if (m->y < 0)
 			m->y = 0;
 	} else {			/* beside the item, kept on screen */
@@ -2018,6 +2096,15 @@ static void desk_button(GR_EVENT_BUTTON *e)
 	close_menu(0);
 	GrSetFocus(desk);
 	desk_select(i);
+	if (e->changebuttons & GR_BUTTON_R) {
+		/* a menu for the icon, or for the desktop */
+		menu_icon = i;
+		if (i >= 0)
+			open_menu(0, icon_menu, NITEMS(icon_menu), e->x, e->y);
+		else
+			open_menu(0, desk_menu, NITEMS(desk_menu), e->x, e->y);
+		return;
+	}
 	if (i >= 0 && i == last_click_icon &&
 	    e->time - last_click_time < (GR_TIMEOUT)DCLICK_MS) {
 		last_click_icon = -1;
@@ -2082,6 +2169,13 @@ static void bar_button(GR_EVENT_BUTTON *e)
 		return;
 	}
 	close_calendar(0);
+	if ((e->changebuttons & GR_BUTTON_R) && task_at(e->x) >= 0) {
+		menu_task = task_at(e->x);
+		if (menus[0].wid)
+			close_menu(0);
+		open_menu(0, task_menu, NITEMS(task_menu), e->x, scr_h - BAR_H);
+		return;
+	}
 	if (in_rect(e->x, e->y, START_X, START_Y, START_W, START_H)) {
 		if (menus[0].wid)
 			close_menu(0);
