@@ -34,8 +34,11 @@ sxset: sxset.o $(MWSRC)/lib/libnano-X.a
 sxfiles: sxfiles.o $(MWSRC)/lib/libnano-X.a
 	$(LD) $(LDFLAGS) -maout-heap=4096 -maout-stack=4096 -o $@ sxfiles.o $(LDLIBS)
 
+sxstore: sxstore.o $(MWSRC)/lib/libnano-X.a
+	$(LD) $(LDFLAGS) -maout-heap=4096 -maout-stack=4096 -o $@ sxstore.o $(LDLIBS)
+
 install: sxdesk sxset sxfiles sxstore
-	cp sxdesk sxset sxfiles $(ELKS)/elkscmd/rootfs_template/bin/
+	cp sxdesk sxset sxfiles sxstore $(ELKS)/elkscmd/rootfs_template/bin/
 	mkdir -p $(ELKS)/elkscmd/rootfs_template/lib/sxdesk
 	cp $(WALLPAPERS) $(ELKS)/elkscmd/rootfs_template/lib/sxdesk/
 
