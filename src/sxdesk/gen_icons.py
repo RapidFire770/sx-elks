@@ -536,6 +536,95 @@ def store16():
     return i
 
 
+# ---------- Trash ----------
+
+def trash32():
+    """a gray waste bin with a lid"""
+    i = Icon(32)
+    i.poly('l', [(7, 9), (24, 9), (22, 30), (9, 30)], outline='k')
+    i.line('w', 8, 10, 10, 29)
+    i.line('d', 23, 10, 21, 29)
+    for x in (12, 15, 18):
+        i.line('d', x, 12, x + (1 if x > 15 else 0) - (1 if x < 15 else 0), 27)
+    i.fill('l', 5, 5, 26, 8)               # lid
+    i.box('k', 5, 5, 26, 8)
+    i.line('w', 6, 6, 25, 6)
+    i.fill('d', 13, 2, 18, 4)              # handle
+    i.box('k', 13, 2, 18, 5)
+    return i
+
+
+def trash16():
+    i = Icon(16)
+    i.poly('l', [(3, 4), (12, 4), (11, 15), (4, 15)], outline='k')
+    i.line('d', 6, 6, 6, 13)
+    i.line('d', 9, 6, 9, 13)
+    i.fill('l', 2, 2, 13, 3)
+    i.box('k', 2, 2, 13, 3)
+    i.box('k', 6, 0, 9, 2)
+    return i
+
+
+def clock32():
+    i = Icon(32)
+    i.oval('l', 1, 1, 30, 30, outline='k')
+    i.oval('w', 4, 4, 27, 27, outline='d')
+    for (x, y) in ((15, 6), (15, 25), (6, 15), (25, 15)):
+        i.fill('k', x, y, x + 1, y + 1)
+    for (x, y) in ((20, 8), (23, 11), (23, 20), (20, 23), (11, 23), (8, 20), (8, 11), (11, 8)):
+        i.px('k', x, y)
+    i.line('k', 15, 9, 15, 16)             # hour hand
+    i.line('k', 16, 9, 16, 16)
+    i.line('k', 16, 16, 22, 16)            # minute hand
+    i.line('k', 16, 15, 22, 15)
+    i.line('R', 15, 16, 10, 21)            # second hand
+    i.fill('R', 15, 15, 16, 16)
+    return i
+
+
+def world32():
+    i = Icon(32)
+    i.oval('B', 1, 1, 30, 30, outline='b')
+    i.poly('G', [(6, 6), (13, 4), (16, 9), (12, 13), (14, 19), (10, 25), (6, 18), (4, 11)],
+           outline='g')
+    i.poly('G', [(20, 7), (26, 11), (27, 18), (22, 23), (18, 16)], outline='g')
+    i.fill('w', 8, 5, 11, 6)
+    return i
+
+
+def tetris32():
+    i = Icon(32)
+    def blk(c, x, y):
+        i.fill(c, x, y, x + 8, y + 8)
+        i.line('w', x, y, x + 7, y)
+        i.line('w', x, y, x, y + 7)
+        i.line('k', x + 8, y, x + 8, y + 8)
+        i.line('k', x, y + 8, x + 8, y + 8)
+    blk('R', 2, 3)
+    blk('R', 11, 3)
+    blk('R', 11, 12)
+    blk('y', 20, 12)
+    blk('B', 2, 21)
+    blk('B', 11, 21)
+    blk('B', 20, 21)
+    return i
+
+
+def app32():
+    """a plain program window, for programs without their own icon"""
+    i = Icon(32)
+    i.fill('w', 2, 5, 29, 27)
+    i.fill('b', 2, 5, 29, 9)
+    i.box('k', 1, 4, 30, 28)
+    i.line('d', 2, 29, 31, 29)
+    i.line('d', 31, 5, 31, 29)
+    i.bevel(25, 6, 28, 8)
+    i.fill('l', 4, 12, 27, 13)
+    i.fill('l', 4, 16, 20, 17)
+    i.fill('l', 4, 20, 24, 21)
+    return i
+
+
 # file manager icons go to fileicons.h, not icons.h
 FILE_ICONS = [
     ('folder16', folder16), ('upfolder16', upfolder16), ('doc16', doc16),
@@ -556,6 +645,9 @@ ICONS = [
     ('desktop16', desktop16), ('colors16', colors16),
     ('files32', files32), ('files16', files16),
     ('store32', store32), ('store16', store16),
+    ('trash32', trash32), ('trash16', trash16),
+    ('clock32', clock32), ('world32', world32), ('tetris32', tetris32),
+    ('app32', app32),
 ]
 
 

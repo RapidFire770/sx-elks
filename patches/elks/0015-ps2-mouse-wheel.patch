@@ -1,0 +1,99 @@
+SX-ELKS: PS/2 mouse wheel
+
+- mouse-ps2.c: on open, send the IntelliMouse knock (sample rates 200,
+  100, 80) and ask the mouse's type. A wheel mouse answers 3 (or 4) and
+  then sends 4-byte packets, the fourth holding the wheel. The packet
+  handler collects 4 bytes for such a mouse and passes the wheel on in
+  the 3-byte packets Nano-X reads: bit 6 of the first byte for up, bit 7
+  for down. Those are the overflow bits, free because packets with
+  overflowed movement are dropped. dmesg shows "psaux: PS/2 mouse
+  enabled, wheel". Mice without a wheel stay as before.
+- Nano-X side: patches/microwindows/0017.
+
+diff --git a/elks/arch/i86/drivers/char/mouse-ps2.c b/elks/arch/i86/drivers/char/mouse-ps2.c
+index 64ab8e8..805e45a 100644
+--- a/elks/arch/i86/drivers/char/mouse-ps2.c
++++ b/elks/arch/i86/drivers/char/mouse-ps2.c
+@@ -1,8 +1,8 @@
+ /*
+  * Minimal PS/2 mouse driver for ELKS
+  *
+- * No support for extensions IntelliMouse PS/2 (ImPS/2) and
+- * IntelliMouse Explorer PS/2 (IMEX / Explorer).
++ * SX-ELKS: IntelliMouse (ImPS/2) wheel support, passed on in 3-byte
++ * packets (see ps2_irq). No IntelliMouse Explorer (IMEX) extra buttons.
+  *
+  * 23 Jan 2026 Original version by Anton Andreev, adapted by Greg Haerr
+  */
+@@ -57,6 +57,10 @@
+ #define AUX_ENABLE_DEV  0xf4        /* enable aux device */
+ #define AUX_DISABLE_DEV 0xf5        /* disable aux device */
+ #define AUX_ACK         0xfa        /* mouse acknowledged a command */
++#define AUX_GET_ID      0xf2        /* mouse type: 0 plain, 3 wheel, 4 5-button */
++
++/* SX-ELKS: a wheel mouse (IntelliMouse) sends 4-byte packets, see ps2_irq */
++static int wheel;
+ 
+ /* wait until the 8042 can take a byte, discarding anything it sends us */
+ static int poll_aux_status(void)
+@@ -143,12 +147,25 @@ static void ps2_mouse_enable(void)
+     poll_aux_status();
+     outb_p(ENABLE_AUX, COMMAND);        /* enable aux (mouse) port */
+     ack1 = send_aux_cmd(AUX_SET_DEFAULT);   /* known state: stream mode */
++    /*
++     * SX-ELKS: the IntelliMouse knock (sample rates 200, 100, 80) turns on
++     * a wheel mouse's wheel; it then reports type 3 (or 4) and sends a
++     * fourth byte with the wheel. Other mice ignore it and stay type 0.
++     */
++    wheel = 0;
++    if (send_aux_cmd(AUX_SET_RATE) == AUX_ACK && send_aux_cmd(200) == AUX_ACK &&
++        send_aux_cmd(AUX_SET_RATE) == AUX_ACK && send_aux_cmd(100) == AUX_ACK &&
++        send_aux_cmd(AUX_SET_RATE) == AUX_ACK && send_aux_cmd(80) == AUX_ACK &&
++        send_aux_cmd(AUX_GET_ID) == AUX_ACK) {
++        int id = read_aux_byte();
++        wheel = (id == 3 || id == 4);
++    }
+     if (send_aux_cmd(AUX_SET_RATE) == AUX_ACK)
+         send_aux_cmd(SAMPLE_RATE);
+     ack2 = send_aux_cmd(AUX_ENABLE_DEV);    /* start sending packets */
+     set_ctrl_reg(ENABLE_INTS);          /* enable mouse interrupts */
+     if (ack1 == AUX_ACK && ack2 == AUX_ACK)
+-        printk("psaux: PS/2 mouse enabled\n");
++        printk("psaux: PS/2 mouse enabled%s\n", wheel? ", wheel": "");
+     else
+         printk("psaux: no reply from PS/2 mouse (%x %x status %x)\n",
+             ack1 & 0xffff, ack2 & 0xffff, inb_p(STATUS));
+@@ -164,7 +181,7 @@ static void ps2_mouse_enable(void)
+  * bytes of a packet arrive within about 3 ms). Packets with the X/Y
+  * overflow bits set are read in full and then dropped.
+  */
+-static unsigned char pkt[3];
++static unsigned char pkt[4];
+ static int pkt_pos;
+ static jiff_t pkt_time;
+ 
+@@ -182,10 +199,23 @@ static void ps2_irq(int irq, struct pt_regs *regs)
+         if (pkt_pos == 0 && (c & 0x08) == 0)
+             continue;                       /* not a header, resync */
+         pkt[pkt_pos++] = c;
+-        if (pkt_pos == 3) {
++        if (pkt_pos == 3 + wheel) {
+             pkt_pos = 0;
+             /* overflowed packets are dropped whole, keeping byte sync */
+             if (!(pkt[0] & 0xc0) && q->size - q->len >= 3) {
++                /*
++                 * SX-ELKS: the wheel (low 4 bits of byte 4, signed) goes in
++                 * the overflow bits, free since such packets are dropped:
++                 * bit 6 wheel up, bit 7 wheel down. Nano-X reads them
++                 * (patches/microwindows/0017).
++                 */
++                if (wheel) {
++                    int z = pkt[3] & 0x0f;
++                    if (z & 0x08)
++                        pkt[0] |= 0x40;     /* negative: wheel turned up */
++                    else if (z)
++                        pkt[0] |= 0x80;     /* down */
++                }
+                 chq_addch_nowakeup(q, pkt[0]);
+                 chq_addch_nowakeup(q, pkt[1]);
+                 chq_addch_nowakeup(q, pkt[2]);

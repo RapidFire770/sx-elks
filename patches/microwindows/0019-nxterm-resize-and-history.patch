@@ -1,0 +1,693 @@
+SX-ELKS: Terminal resize, maximize and scroll-back history
+
+- nxterm is no longer NORESIZE: the maximize button and the corner drag
+  resize it. The text grid follows the window, up to MAXCOL x MAXROW
+  (106 x 34 on ELKS, enough for a maximized window at 640x480); the
+  screen copy is that size. Fewer rows push the top lines into the
+  history, more rows bring the newest history lines back. ELKS ptys have
+  no window size, so programs still think the terminal is 80x25; the
+  shell's output wraps at the new width.
+- History: lines that scroll off the top are kept (text only, trailing
+  spaces dropped) in an 8 KB ring of up to 300 lines.
+- A scroll bar right of the text shows it: arrows (repeat while held),
+  track (a page), thumb drag, and the mouse wheel (3 lines). A key or
+  new output goes back to the live screen. Text in the history can be
+  selected and copied.
+- GrCopyArea copies screen pixels, so a scroll while another window or
+  the taskbar covers part of the terminal copied that window into the
+  text (grey lines under the taskbar). Now the copy is skipped then and
+  the terminal is painted again from the screen copy after the output.
+
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index 2b93902..e85c49a 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -68,13 +68,27 @@
+ #include <termios.h>
+ #endif
+ 
++/*
++ * SX-ELKS: the terminal starts at stdcol x stdrow and can be resized or
++ * maximized up to MAXCOL x MAXROW. Lines that scroll off the top go into a
++ * history of up to HIST_LINES lines (HIST_BYTES of text, colours dropped),
++ * shown with the scroll bar or the mouse wheel.
++ */
+ #if ELKS
+ #define stdcol 80
+ #define stdrow 25
++#define MAXCOL 106
++#define MAXROW 34
++#define HIST_LINES 300
++#define HIST_BYTES 8192
+ #define KBDBUF 1024
+ #else
+ #define stdcol 80
+ #define stdrow 50
++#define MAXCOL 160
++#define MAXROW 60
++#define HIST_LINES 1000
++#define HIST_BYTES 60000
+ #define KBDBUF 10240
+ #endif
+ 
+@@ -116,7 +130,7 @@ load_look(void)
+         stdbackground = BLACK;
+     }
+ }
+-#define LINEBUF stdcol
++#define LINEBUF MAXCOL
+ 
+ /*
+  * globals
+@@ -201,8 +215,8 @@ void    rendition(int escvalue);
+  * the copy costs about 4 KB.
+  */
+ #define SH_NCOL     16
+-static unsigned char sh_ch[stdrow][stdcol];
+-static unsigned char sh_at[stdrow][stdcol];   /* fg index low, bg high */
++static unsigned char sh_ch[MAXROW][MAXCOL];
++static unsigned char sh_at[MAXROW][MAXCOL];   /* fg index low, bg high */
+ static GR_COLOR sh_cols[SH_NCOL];
+ static int sh_ncols;
+ static GR_COLOR sh_fg, sh_bg;
+@@ -226,7 +240,7 @@ sh_colour(GR_COLOR c)
+ static void
+ sh_set(int r, int c, int ch, GR_COLOR fg, GR_COLOR bg)
+ {
+-    if (r < 0 || r >= stdrow || c < 0 || c >= stdcol)
++    if (r < 0 || r >= MAXROW || c < 0 || c >= MAXCOL)
+         return;
+     sh_ch[r][c] = ch;
+     sh_at[r][c] = sh_colour(fg) | (sh_colour(bg) << 4);
+@@ -277,8 +291,8 @@ sh_cells(int x, int y, int w, int h, int *c0, int *r0, int *c1, int *r1)
+     *r1 = (y + h + fonh / 2) / fonh;
+     if (*c0 < 0) *c0 = 0;
+     if (*r0 < 0) *r0 = 0;
+-    if (*c1 > stdcol) *c1 = stdcol;
+-    if (*r1 > stdrow) *r1 = stdrow;
++    if (*c1 > MAXCOL) *c1 = MAXCOL;
++    if (*r1 > MAXROW) *r1 = MAXROW;
+ }
+ 
+ static void
+@@ -295,21 +309,73 @@ sh_fill(GR_WINDOW_ID w, GR_GC_ID gc, int x, int y, int wd, int ht)
+             sh_set(r, c, ' ', sh_fg, sh_fg);
+ }
+ 
++/*
++ * SX-ELKS: GrCopyArea copies what is on the screen, so when another
++ * window (or the taskbar) covers part of the terminal, a scroll would
++ * copy that window's pixels into the text. Then the copy is skipped and
++ * the whole terminal is painted from the screen copy at the end of the
++ * output (sh_dirty). Whether the terminal is covered is found once per
++ * piece of output, and only when it scrolls.
++ */
++static int cov_state = -1;      /* -1 not known yet, 0 clear, 1 covered */
++static int sh_dirty;
++
++static int
++term_covered(void)
++{
++    GR_WINDOW_INFO info;
++    GR_WINDOW_ID id, top;
++    int     ax = 0, ay = 0, b;
++
++    if (cov_state >= 0)
++        return cov_state;
++    cov_state = 1;
++    GrGetWindowInfo(w1, &info);
++    for (id = info.child; id; id = info.sibling) {     /* the menu */
++        GrGetWindowInfo(id, &info);
++        if (info.realized && info.x < winw && info.y < winh)
++            return 1;
++    }
++    for (id = w1;; id = info.parent) {                  /* to the screen */
++        GrGetWindowInfo(id, &info);
++        ax += info.x;
++        ay += info.y;
++        if (!info.parent || info.parent == GR_ROOT_WINDOW_ID)
++            break;
++    }
++    top = id;
++    if (ax < 0 || ay < 0 || ax + winw > si.cols || ay + winh > si.rows)
++        return 1;
++    GrGetWindowInfo(GR_ROOT_WINDOW_ID, &info);         /* top window first */
++    for (id = info.child; id && id != top; id = info.sibling) {
++        GrGetWindowInfo(id, &info);
++        b = info.bordersize;
++        if (info.realized && info.x - b < ax + winw && info.x + info.width + b > ax &&
++            info.y - b < ay + winh && info.y + info.height + b > ay)
++            return 1;
++    }
++    cov_state = id != top;
++    return cov_state;
++}
++
+ static void
+ sh_copy(GR_WINDOW_ID d, GR_GC_ID gc, int x, int y, int wd, int ht,
+     GR_WINDOW_ID s, int sx, int sy, int op)
+ {
+     int     c0, r0, c1, r1, dc, dr, r, n;
+ 
+-    GrCopyArea(d, gc, x, y, wd, ht, s, sx, sy, op);
++    if (term_covered())
++        sh_dirty = 1;
++    else
++        GrCopyArea(d, gc, x, y, wd, ht, s, sx, sy, op);
+     sh_cells(sx, sy, wd, ht, &c0, &r0, &c1, &r1);
+     dc = (x - sx) / fonw;
+     dr = (y - sy) / fonh;
+     /* keep source and destination inside the grid */
+     if (c0 + dc < 0) c0 = -dc;
+-    if (c1 + dc > stdcol) c1 = stdcol - dc;
++    if (c1 + dc > MAXCOL) c1 = MAXCOL - dc;
+     if (r0 + dr < 0) r0 = -dr;
+-    if (r1 + dr > stdrow) r1 = stdrow - dr;
++    if (r1 + dr > MAXROW) r1 = MAXROW - dr;
+     n = c1 - c0;
+     if (n <= 0 || r1 <= r0)
+         return;
+@@ -332,11 +398,73 @@ sh_clear(GR_WINDOW_ID w, int exposures)
+     int     r, c;
+ 
+     GrClearWindow(w, exposures);
+-    for (r = 0; r < stdrow; r++)
+-        for (c = 0; c < stdcol; c++)
++    for (r = 0; r < MAXROW; r++)
++        for (c = 0; c < MAXCOL; c++)
+             sh_set(r, c, ' ', stdforeground, stdbackground);
+ }
+ 
++/*
++ * SX-ELKS: the history. Lines are kept one after another in hbuf (a line
++ * takes at least one byte, so each has its own place); when the end is
++ * reached the next line starts at the front again and the oldest lines
++ * that are in the way are dropped.
++ */
++static char hbuf[HIST_BYTES];
++static unsigned short hoff[HIST_LINES];
++static unsigned char hlen[HIST_LINES];
++static int hfirst, hcount;              /* oldest line, number of lines */
++static unsigned int hhead;              /* where the next line goes */
++static int view;                        /* lines scrolled back; 0 = live */
++static unsigned char hrow[MAXCOL];
++
++static void
++hist_drop(void)
++{
++    hfirst = (hfirst + 1) % HIST_LINES;
++    hcount--;
++}
++
++static void
++hist_add(unsigned char *s, int n)
++{
++    unsigned int end;
++    int     k;
++
++    while (n > 0 && s[n - 1] == ' ')
++        n--;
++    if (hhead + (n ? n : 1) > HIST_BYTES) {
++        /* the lines after hhead are the oldest; they go first */
++        while (hcount && hoff[hfirst] >= hhead)
++            hist_drop();
++        hhead = 0;
++    }
++    end = hhead + (n ? n : 1);
++    while (hcount && (hcount == HIST_LINES ||
++           (hoff[hfirst] >= hhead && hoff[hfirst] < end)))
++        hist_drop();
++    k = (hfirst + hcount) % HIST_LINES;
++    hoff[k] = hhead;
++    hlen[k] = n;
++    memcpy(hbuf + hhead, s, n);
++    hhead = end;
++    hcount++;
++}
++
++/* the characters shown on row r: a history line or a row of the screen */
++static unsigned char *
++disp_chars(int r)
++{
++    int     k, n, c;
++
++    if (r >= view)
++        return sh_ch[r - view];
++    k = (hfirst + hcount - view + r) % HIST_LINES;
++    n = hlen[k];
++    for (c = 0; c < MAXCOL; c++)
++        hrow[c] = c < n ? hbuf[hoff[k] + c] : ' ';
++    return hrow;
++}
++
+ /* paint the cells in an exposed rectangle from the copy */
+ static void
+ sh_expose(int x, int y, int w, int h)
+@@ -345,17 +473,26 @@ sh_expose(int x, int y, int w, int h)
+     int     c0 = x / fonw, c1 = (x + w + fonw - 1) / fonw;
+     int     r, c, start;
+ 
+-    if (r1 > stdrow) r1 = stdrow;
+-    if (c1 > stdcol) c1 = stdcol;
++    if (r1 > row) r1 = row;
++    if (c1 > col) c1 = col;
+     for (r = r0; r < r1; r++) {
++        int     sr = r - view;
++
++        if (sr < 0) {           /* a history line, in the usual colours */
++            GrSetGCForeground(gc1, stdforeground);
++            GrSetGCBackground(gc1, stdbackground);
++            GrText(w1, gc1, c0 * fonw, r * fonh, disp_chars(r) + c0, c1 - c0,
++                   GR_TFTOP);
++            continue;
++        }
+         for (c = c0; c < c1; c = start) {
+-            unsigned char at = sh_at[r][c];
++            unsigned char at = sh_at[sr][c];
+ 
+-            for (start = c; start < c1 && sh_at[r][start] == at; start++)
++            for (start = c; start < c1 && sh_at[sr][start] == at; start++)
+                 continue;
+             GrSetGCForeground(gc1, sh_cols[at & 15]);
+             GrSetGCBackground(gc1, sh_cols[at >> 4]);
+-            GrText(w1, gc1, c * fonw, r * fonh, &sh_ch[r][c], start - c, GR_TFTOP);
++            GrText(w1, gc1, c * fonw, r * fonh, &sh_ch[sr][c], start - c, GR_TFTOP);
+         }
+     }
+     GrSetGCForeground(gc1, sh_fg);
+@@ -439,7 +576,12 @@ hide_cursor(void)
+ void
+ vscrollup(int lines)
+ {
++    int     r;
++
+     hide_cursor();
++    if (scrolltop == 0)         /* SX-ELKS: off the top: into the history */
++        for (r = 0; r < lines && r < row; r++)
++            hist_add(sh_ch[r], col);
+     GrCopyArea(w1, gc1, 0, scrolltop * fonh, winw,
+                (scrollbottom - (scrolltop - 1) - lines - 1) * fonh, w1, 0,
+                (scrolltop + lines) * fonh, MWROP_COPY);
+@@ -1047,7 +1189,7 @@ esc100(unsigned char c)
+         if (escvalue1 == 0)
+             escvalue1 = 1;
+         y = cury;
+-        yy = stdrow - 1;
++        yy = row - 1;
+         hide_cursor();
+         //copy from cursor the number of lines down
+         while (--yy >= y) {
+@@ -1378,7 +1520,7 @@ static const char *const pm_label[PM_N] = { "Copy", "Paste" };
+ #define DRAG_EVENTS (GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_BUTTON_UP | \
+         GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_KEY_DOWN | \
+         GR_EVENT_MASK_FOCUS_IN | GR_EVENT_MASK_FOCUS_OUT | \
+-        GR_EVENT_MASK_UPDATE | GR_EVENT_MASK_CLOSE_REQ)
++        GR_EVENT_MASK_UPDATE | GR_EVENT_MASK_CLOSE_REQ | GR_EVENT_MASK_WHEEL)
+ 
+ /* the selection in reading order, end cell not included; 0 if empty */
+ static int
+@@ -1516,13 +1658,13 @@ sel_copy(void)
+         return;
+     for (r = r0; r <= r1; r++) {
+         a = r == r0 ? c0 : 0;
++        unsigned char *ch = disp_chars(r);
++
+         b = r == r1 ? c1 : col;
+-        if (b > stdcol)
+-            b = stdcol;
+-        while (b > a && sh_ch[r][b - 1] == ' ')
++        while (b > a && ch[b - 1] == ' ')
+             b--;
+         if (b > a)
+-            fwrite(&sh_ch[r][a], 1, b - a, f);
++            fwrite(ch + a, 1, b - a, f);
+         if (r != r1)
+             fputc('\n', f);
+     }
+@@ -1652,6 +1794,222 @@ mouse_down(GR_EVENT_BUTTON *e)
+         sel_start(e->x, e->y);
+ }
+ 
++/*
++ * SX-ELKS: the scroll bar right of the text shows where the view is in
++ * the history; the arrows and the track repeat while held and the thumb
++ * can be dragged. The mouse wheel scrolls three lines. A key or new
++ * output goes back to the live screen. The bar is drawn with the real Gr
++ * calls, written as (GrFillRect) etc., so it doesn't go into the screen
++ * copy.
++ */
++#define SB_W        16
++static GR_WINDOW_ID sbar;
++static GR_GC_ID sgc;
++static int sb_h;
++static int sb_drag = -1;        /* dragging the thumb: where it was taken */
++static int sb_rep;              /* an arrow or the track held: lines a step */
++static int sb_rep_count;
++#define SB_EVENTS   (GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
++                     GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_WHEEL)
++
++static void
++sb_thumb(int *ty, int *th)
++{
++    int     track = sb_h - 2 * SB_W;
++
++    *th = 0;
++    *ty = SB_W;
++    if (hcount <= 0 || track < 8)
++        return;
++    *th = (long)track * row / (hcount + row);
++    if (*th < 8)
++        *th = 8;
++    *ty = SB_W + (long)(track - *th) * (hcount - view) / hcount;
++}
++
++static void
++sb_raised(int x, int y, int w, int h)
++{
++    (GrSetGCForeground)(sgc, MWRGB(192, 192, 192));
++    (GrFillRect)(sbar, sgc, x, y, w, h);
++    (GrSetGCForeground)(sgc, MWRGB(255, 255, 255));
++    GrLine(sbar, sgc, x, y, x + w - 2, y);
++    GrLine(sbar, sgc, x, y, x, y + h - 2);
++    (GrSetGCForeground)(sgc, MWRGB(0, 0, 0));
++    GrLine(sbar, sgc, x, y + h - 1, x + w - 1, y + h - 1);
++    GrLine(sbar, sgc, x + w - 1, y, x + w - 1, y + h - 1);
++    (GrSetGCForeground)(sgc, MWRGB(128, 128, 128));
++    GrLine(sbar, sgc, x + 1, y + h - 2, x + w - 2, y + h - 2);
++    GrLine(sbar, sgc, x + w - 2, y + 1, x + w - 2, y + h - 2);
++}
++
++/* draw it; unless forced, only when the thumb has moved or changed size */
++static void
++sb_draw(int force)
++{
++    static int last_ty = -1, last_th = -1;
++    int     ty, th, k, c = SB_W / 2 - 1;
++
++    if (!sbar || sb_h < 2 * SB_W)
++        return;
++    sb_thumb(&ty, &th);
++    if (!force && ty == last_ty && th == last_th)
++        return;
++    last_ty = ty;
++    last_th = th;
++    (GrSetGCForeground)(sgc, MWRGB(224, 224, 224));
++    (GrFillRect)(sbar, sgc, 0, SB_W, SB_W, sb_h - 2 * SB_W);
++    sb_raised(0, 0, SB_W, SB_W);
++    sb_raised(0, sb_h - SB_W, SB_W, SB_W);
++    (GrSetGCForeground)(sgc, hcount ? MWRGB(0, 0, 0) : MWRGB(128, 128, 128));
++    for (k = 0; k < 4; k++) {
++        GrLine(sbar, sgc, c - k, 6 + k, c + k, 6 + k);
++        GrLine(sbar, sgc, c - k, sb_h - 7 - k, c + k, sb_h - 7 - k);
++    }
++    if (th)
++        sb_raised(0, ty, SB_W, th);
++}
++
++/* show the text 'v' lines back in the history (0: the live screen) */
++static void
++set_view(int v)
++{
++    int     d;
++
++    if (v > hcount)
++        v = hcount;
++    if (v < 0)
++        v = 0;
++    if (v == view)
++        return;
++    pm_close();
++    sel_clear();
++    hide_cursor();
++    d = v - view;
++    view = v;
++    cov_state = -1;
++    if (term_covered())
++        sh_expose(0, 0, winw, winh);
++    else if (d > 0 && d < row) {     /* down by d rows, then the new top rows */
++        (GrCopyArea)(w1, gc1, 0, d * fonh, winw, (row - d) * fonh,
++                     w1, 0, 0, MWROP_COPY);
++        sh_expose(0, 0, winw, d * fonh);
++    } else if (d < 0 && -d < row) {
++        d = -d;
++        (GrCopyArea)(w1, gc1, 0, 0, winw, (row - d) * fonh,
++                     w1, 0, d * fonh, MWROP_COPY);
++        sh_expose(0, (row - d) * fonh, winw, d * fonh);
++    } else
++        sh_expose(0, 0, winw, winh);
++    sb_draw(0);
++}
++
++static void
++sb_button_down(int y)
++{
++    int     ty, th;
++
++    sb_rep_count = 0;
++    sb_thumb(&ty, &th);
++    if (y < SB_W)
++        sb_rep = 1;
++    else if (y >= sb_h - SB_W)
++        sb_rep = -1;
++    else if (th && y < ty)
++        sb_rep = row - 1;
++    else if (th && y >= ty + th)
++        sb_rep = -(row - 1);
++    else if (th) {
++        sb_drag = y - ty;       /* motion events only while dragging */
++        GrSelectEvents(sbar, SB_EVENTS | GR_EVENT_MASK_MOUSE_MOTION);
++        return;
++    } else
++        return;
++    set_view(view + sb_rep);
++}
++
++static void
++sb_motion(int y)
++{
++    int     ty, th, track = sb_h - 2 * SB_W;
++
++    sb_thumb(&ty, &th);
++    if (hcount <= 0 || track - th <= 0)
++        return;
++    set_view(hcount - (int)((long)(y - sb_drag - SB_W) * hcount / (track - th)));
++}
++
++/* the window was resized or maximized: w x h pixels */
++static void
++term_resize(int w, int h)
++{
++    int     nc = (w - SB_W) / fonw, nr = h / fonh, k, r, c, keep;
++
++    if (nc > MAXCOL) nc = MAXCOL;
++    if (nr > MAXROW) nr = MAXROW;
++    if (nc < 10) nc = 10;
++    if (nr < 2) nr = 2;
++    pm_close();
++    sel_clear();
++    hide_cursor();
++    sflush();
++    view = 0;
++    keep = row;
++    if (cury >= nr) {           /* fewer rows: the top ones go to the history */
++        k = cury - nr + 1;
++        for (r = 0; r < k; r++)
++            hist_add(sh_ch[r], col);
++        memmove(sh_ch[0], sh_ch[k], (MAXROW - k) * MAXCOL);
++        memmove(sh_at[0], sh_at[k], (MAXROW - k) * MAXCOL);
++        cury -= k;
++        keep -= k;
++        savy -= k;
++        if (savy < 0)
++            savy = 0;
++    }
++    /* cells that weren't shown before start blank */
++    for (r = 0; r < MAXROW; r++)
++        for (c = 0; c < MAXCOL; c++)
++            if (r >= keep || c >= col)
++                sh_set(r, c, ' ', stdforeground, stdbackground);
++    if (nr > row && hcount > 0 && scrolltop == 0) {
++        /* more rows: the newest history lines come back at the top */
++        k = nr - row;
++        if (k > hcount)
++            k = hcount;
++        memmove(sh_ch[k], sh_ch[0], (MAXROW - k) * MAXCOL);
++        memmove(sh_at[k], sh_at[0], (MAXROW - k) * MAXCOL);
++        for (r = k - 1; r >= 0; r--) {
++            int     last = (hfirst + hcount - 1) % HIST_LINES;
++
++            for (c = 0; c < MAXCOL; c++)
++                sh_set(r, c, c < hlen[last] ? hbuf[hoff[last] + c] : ' ',
++                       stdforeground, stdbackground);
++            hhead = hoff[last];
++            hcount--;
++        }
++        cury += k;
++        savy += k;
++    }
++    if (scrollbottom >= row || scrollbottom > nr)
++        scrollbottom = nr;
++    if (scrolltop >= scrollbottom)
++        scrolltop = 0;
++    col = nc;
++    row = nr;
++    winw = col * fonw;
++    winh = row * fonh;
++    if (curx >= col)
++        curx = col - 1;
++    if (savx >= col)
++        savx = col - 1;
++    sb_h = h;
++    GrMoveWindow(sbar, w - SB_W, 0);
++    GrResizeWindow(sbar, SB_W, sb_h);
++    GrClearArea(w1, 0, 0, 0, 0, GR_TRUE);       /* the exposure paints it all */
++    sb_draw(1);
++}
++
+ /*
+  * general code...
+  */
+@@ -1671,10 +2029,13 @@ term(void)
+         write(termfd, "\r", 1);
+     }
+     while (42) {
+-        if (havefocus)
++        if (havefocus && !view)
+             draw_cursor();
+ 
+-        GrGetNextEvent(&wevent);
++        if (sb_rep)             /* SX-ELKS: a scroll arrow held: repeat */
++            GrGetNextEventTimeout(&wevent, sb_rep_count ? 60L : 350L);
++        else
++            GrGetNextEvent(&wevent);
+ 
+         switch (wevent.type) {
+         case GR_EVENT_TYPE_CLOSE_REQ:
+@@ -1698,6 +2059,7 @@ term(void)
+             if (bufflen > 0) {
+                 pm_close();
+                 sel_clear();
++                set_view(0);
+                 write(termfd, buf, bufflen);
+             }
+             break;
+@@ -1707,12 +2069,29 @@ term(void)
+             break;
+ 
+         case GR_EVENT_TYPE_BUTTON_DOWN:
++            if (wevent.button.changebuttons &
++                (GR_BUTTON_SCROLLUP | GR_BUTTON_SCROLLDN)) {
++                /* SX-ELKS: the wheel: three lines at a time */
++                if (!pmenu && !sel_drag)
++                    set_view(view + ((wevent.button.changebuttons &
++                        GR_BUTTON_SCROLLUP) ? 3 : -3));
++                break;
++            }
+             /* SX-ELKS: a click in the window makes it the active one */
+             GrSetFocus(w1);
+-            mouse_down(&wevent.button);
++            if (wevent.button.wid == sbar) {
++                pm_close();
++                sb_button_down(wevent.button.y);
++            } else
++                mouse_down(&wevent.button);
+             break;
+ 
+         case GR_EVENT_TYPE_BUTTON_UP:
++            sb_rep = 0;
++            if (sb_drag >= 0) {
++                sb_drag = -1;
++                GrSelectEvents(sbar, SB_EVENTS);
++            }
+             if (sel_drag)
+                 sel_end();
+             break;
+@@ -1730,6 +2109,8 @@ term(void)
+                 }
+             } else if (sel_drag && wevent.mouse.wid == w1)
+                 sel_move(wevent.mouse.x, wevent.mouse.y);
++            else if (sb_drag >= 0 && wevent.mouse.wid == sbar)
++                sb_motion(wevent.mouse.y);
+             break;
+ 
+         case GR_EVENT_TYPE_FOCUS_OUT:
+@@ -1743,6 +2124,9 @@ term(void)
+              */
+             if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
+                 hide_cursor();
++            /* SX-ELKS: resized or maximized by the window manager */
++            if (wevent.update.wid == w1 && wevent.update.utype == GR_UPDATE_SIZE)
++                term_resize(wevent.update.width, wevent.update.height);
+             break;
+ 
+         case GR_EVENT_TYPE_EXPOSURE:
+@@ -1754,6 +2138,10 @@ term(void)
+                 pm_draw();
+                 break;
+             }
++            if (wevent.exposure.wid == sbar) {
++                sb_draw(1);
++                break;
++            }
+             /* SX-ELKS: paint back what was under a closed window */
+             hide_cursor();
+             sh_expose(wevent.exposure.x, wevent.exposure.y,
+@@ -1768,14 +2156,26 @@ term(void)
+             hide_cursor();
+             if ((in = read(termfd, buf, sizeof(buf))) > 0) {
+                 sel_clear();
++                set_view(0);
++                cov_state = -1;
+                 for (l = 0; l < in; l++) {
+                     printc(buf[l]);
+                 }
+                 sflush();
++                if (sh_dirty) {         /* scrolled while covered */
++                    sh_dirty = 0;
++                    sh_expose(0, 0, winw, winh);
++                }
++                sb_draw(0);
+             }
+             break;
+-        case GR_EVENT_TYPE_NONE:
+         case GR_EVENT_TYPE_TIMEOUT:
++            if (sb_rep) {
++                sb_rep_count++;
++                set_view(view + sb_rep);
++            }
++            break;
++        case GR_EVENT_TYPE_NONE:
+             break;
+         default:
+             hide_cursor();
+@@ -2254,11 +2654,17 @@ main(int argc, char **argv)
+     GrGetFontInfo(regFont, &fi);
+     winw = col * fi.maxwidth;
+     winh = row * fi.height;
+-    w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|GR_WM_PROPS_NORESIZE, TITLE, GR_ROOT_WINDOW_ID, -1, -1,
+-                       winw, winh, stdbackground);
++    /* SX-ELKS: resizable, with a scroll bar for the history on the right */
++    w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID, -1, -1,
++                       winw + SB_W, winh, stdbackground);
++    sb_h = winh;
++    sbar = GrNewWindow(w1, winw, 0, SB_W, sb_h, 0, MWRGB(192, 192, 192), 0);
++    sgc = GrNewGC();
+ 
+     /* SX-ELKS: BUTTON_UP too, so a drag stays with the terminal */
+     GrSelectEvents(w1, DRAG_EVENTS);
++    GrSelectEvents(sbar, SB_EVENTS);
++    GrMapWindow(sbar);
+     GrMapWindow(w1);
+ 
+     gc1 = GrNewGC();
+@@ -2290,8 +2696,8 @@ main(int argc, char **argv)
+     GrSetGCBackground(gc1, stdbackground);
+     {
+         int r, c;               /* SX-ELKS: the screen copy starts blank */
+-        for (r = 0; r < stdrow; r++)
+-            for (c = 0; c < stdcol; c++)
++        for (r = 0; r < MAXROW; r++)
++            for (c = 0; c < MAXCOL; c++)
+                 sh_set(r, c, ' ', stdforeground, stdbackground);
+     }
+     GrGetWindowInfo(w1, &wi);

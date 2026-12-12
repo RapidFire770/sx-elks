@@ -844,7 +844,7 @@ int main(int argc, char **argv)
 	                    GR_ROOT_WINDOW_ID, -1, -1, WIN_W, WIN_H, C_FACE);
 	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 	               GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN |
-	               GR_EVENT_MASK_CLOSE_REQ);
+	               GR_EVENT_MASK_CLOSE_REQ | GR_EVENT_MASK_WHEEL);
 	GrMapWindow(win);
 	GrSetFocus(win);
 	strcpy(status, "Reading the list from the store...");

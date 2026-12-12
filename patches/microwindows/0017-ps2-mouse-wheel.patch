@@ -1,0 +1,146 @@
+SX-ELKS: mouse wheel from the PS/2 mouse, only to programs that want it
+
+The ELKS kernel (patches/elks/0015) now switches a wheel mouse to its
+IntelliMouse mode and passes the wheel in bits 6 and 7 of the packet's
+first byte (up / down), bits that were free because the kernel drops
+packets with overflowed movement.
+
+- mou_ser.c: both PS/2 parsers take those headers, and a wheel step is a
+  press of the scroll-up or scroll-down "button", released on the next
+  read, as the serial wheel mouse code already did.
+- srvevent.c, nano-X.h: a wheel step goes only to windows that also
+  select the new GR_EVENT_MASK_WHEEL, as a BUTTON_DOWN with
+  GR_BUTTON_SCROLLUP/DN in changebuttons. It sends no BUTTON_UP and takes
+  no pointer grab. The demo programs take any button press as a click,
+  so the wheel would have opened a Minesweeper square, pressed a
+  Calculator key or chosen a menu item on its "release".
+
+diff --git a/src/drivers/mou_ser.c b/src/drivers/mou_ser.c
+index beee93e..29f8c52 100644
+--- a/src/drivers/mou_ser.c
++++ b/src/drivers/mou_ser.c
+@@ -341,7 +341,7 @@ opened:
+ #endif
+ 
+ 	/* initialize data*/
+-	availbuttons = parse == ParseMS ? (MWBUTTON_L | MWBUTTON_R | MWBUTTON_M |
++	availbuttons = (parse == ParseMS || parse == ParsePS2) ? (MWBUTTON_L | MWBUTTON_R | MWBUTTON_M |
+ 		MWBUTTON_SCROLLUP | MWBUTTON_SCROLLDN) : left | middle | right;
+ 	wheel_ticks = wheel_release = 0;
+ 	state = IDLE;
+@@ -423,6 +423,14 @@ MOU_Read(MWCOORD *dx, MWCOORD *dy, MWCOORD *dz, int *bptr)
+ 			if (ParsePS2Packet(c, dx, dy)) {
+ 				*dz = 0;
+ 				*bptr = ps2_buttons | ser_buttons;
++				/* SX-ELKS: a wheel step is a scroll "button"
++				 * press, released on the next read */
++				if (ps2_hdr & 0x40)
++					*bptr |= MWBUTTON_SCROLLUP;
++				else if (ps2_hdr & 0x80)
++					*bptr |= MWBUTTON_SCROLLDN;
++				if (ps2_hdr & 0xc0)
++					wheel_release = 1;
+ 				return MOUSE_RELPOS;
+ 			}
+ 		}
+@@ -632,11 +640,18 @@ ParsePS2(int byte)
+ 	switch (state) {
+ 		case IDLE:
+ 			/* bit 3 is always set in a header; bits 6-7 (overflow)
+-			 * set means a bad packet or a stray 0xFA ACK / 0xAA reset */
+-			if ((byte & PS2_CTRL_BYTE) && !(byte & 0xc0)) {
++			 * both set means a bad packet or a stray 0xFA ACK / 0xAA
++			 * reset. SX-ELKS: the ELKS kernel drops overflowed packets
++			 * and reports a wheel mouse's wheel in them instead, bit 6
++			 * up and bit 7 down. */
++			if ((byte & PS2_CTRL_BYTE) && (byte & 0xc0) != 0xc0) {
+ 				buttons = byte & 
+ 					(PS2_LEFT_BUTTON|PS2_RIGHT_BUTTON);
+ 				ps2hdr = byte;		/* keep the sign bits */
++				if (byte & 0x40)
++					wheel_ticks = -1;
++				else if (byte & 0x80)
++					wheel_ticks = 1;
+ 				state = XSET;
+ 			}
+ 			break;
+@@ -662,7 +677,8 @@ ParsePS2Packet(int byte, MWCOORD *dx, MWCOORD *dy)
+ {
+ 	switch (ps2_state) {
+ 	case 0:
+-		if ((byte & PS2_CTRL_BYTE) && !(byte & 0xc0)) {
++		/* bits 6-7: wheel up / down from the kernel (see ParsePS2) */
++		if ((byte & PS2_CTRL_BYTE) && (byte & 0xc0) != 0xc0) {
+ 			ps2_hdr = byte;
+ 			ps2_state = 1;
+ 		}
+diff --git a/src/include/nano-X.h b/src/include/nano-X.h
+index ef8b8ce..fbf32ad 100644
+--- a/src/include/nano-X.h
++++ b/src/include/nano-X.h
+@@ -386,6 +386,9 @@ typedef struct {
+ #define GR_EVENT_MASK_SELECTION_CHANGED GR_EVENTMASK(GR_EVENT_TYPE_SELECTION_CHANGED)
+ #define GR_EVENT_MASK_TIMER             GR_EVENTMASK(GR_EVENT_TYPE_TIMER)
+ #define GR_EVENT_MASK_PORTRAIT_CHANGED  GR_EVENTMASK(GR_EVENT_TYPE_PORTRAIT_CHANGED)
++/* SX-ELKS: also send this window the mouse wheel (BUTTON_DOWN with
++ * GR_BUTTON_SCROLLUP/DN in changebuttons; no BUTTON_UP follows) */
++#define GR_EVENT_MASK_WHEEL		0x40000000L
+ /* Event mask does not affect GR_EVENT_TYPE_HOTKEY_DOWN and
+  * GR_EVENT_TYPE_HOTKEY_UP, hence no masks for those events. */
+ 
+diff --git a/src/nanox/srvevent.c b/src/nanox/srvevent.c
+index e647743..2f9bb72 100644
+--- a/src/nanox/srvevent.c
++++ b/src/nanox/srvevent.c
+@@ -232,6 +232,8 @@ void GsHandleMouseStatus(GR_COORD newx, GR_COORD newy, int newbuttons)
+ 	 * Next, generate a button up event if any buttons have been released.
+ 	 */
+ 	changebuttons = (curbuttons & ~newbuttons);
++	/* SX-ELKS: a wheel step is a press only, it has no release event */
++	changebuttons &= ~(GR_BUTTON_SCROLLUP|GR_BUTTON_SCROLLDN);
+ 	if (changebuttons) {
+ 	  GsResetScreenSaver();
+ 	  GsDeliverButtonEvent(GR_EVENT_TYPE_BUTTON_UP, newbuttons,
+@@ -255,7 +257,8 @@ void GsHandleMouseStatus(GR_COORD newx, GR_COORD newy, int newbuttons)
+ 	if (newbuttons & (GR_BUTTON_SCROLLUP|GR_BUTTON_SCROLLDN)) {
+ 		if (!changebuttons)
+ 			GsDeliverButtonEvent(GR_EVENT_TYPE_BUTTON_DOWN, newbuttons,
+-				0, modifiers);
++				newbuttons & (GR_BUTTON_SCROLLUP|GR_BUTTON_SCROLLDN),
++				modifiers);
+ 	}
+ 
+ 	curbuttons = newbuttons;
+@@ -286,6 +289,14 @@ void GsDeliverButtonEvent(GR_EVENT_TYPE type, int buttons, int changebuttons,
+ 	GR_WINDOW_ID	subwid;		/* subwindow id event is for */
+ 	GR_EVENT_MASK	eventmask;	/* event mask */
+ 	GR_EVENT_MASK	tempmask;	/* to get around compiler bug */
++	/*
++	 * SX-ELKS: a wheel step goes only to windows that selected
++	 * GR_EVENT_MASK_WHEEL too, and never grabs the pointer. Programs
++	 * written before there was a wheel take any button press as a click
++	 * (a mine opened, a menu item chosen by turning the wheel).
++	 */
++	int wheelonly = (changebuttons & (GR_BUTTON_SCROLLUP|GR_BUTTON_SCROLLDN)) &&
++		!(changebuttons & ~(GR_BUTTON_SCROLLUP|GR_BUTTON_SCROLLDN));
+ 
+ 	eventmask = GR_EVENTMASK(type);
+ 	if (eventmask == 0)
+@@ -340,6 +351,8 @@ void GsDeliverButtonEvent(GR_EVENT_TYPE type, int buttons, int changebuttons,
+ 		for (ecp = wp->eventclients; ecp; ecp = ecp->next) {
+ 			if ((ecp->eventmask & eventmask) == 0)
+ 				continue;
++			if (wheelonly && !(ecp->eventmask & GR_EVENT_MASK_WHEEL))
++				continue;
+ 
+ 			client = ecp->client;
+ 
+@@ -350,7 +363,7 @@ void GsDeliverButtonEvent(GR_EVENT_TYPE type, int buttons, int changebuttons,
+ 			 * grab the window for him.
+ 			 */
+ 			if ((type == GR_EVENT_TYPE_BUTTON_DOWN) &&
+-			    (grabbuttonwp == NULL)) {
++			    (grabbuttonwp == NULL) && !wheelonly) {
+ 				tempmask = GR_EVENT_MASK_BUTTON_UP;
+ 				if (ecp->eventmask & tempmask) {
+ 					//EPRINTF("Implicit grab on window %d\n", wp->id);
