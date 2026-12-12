@@ -1,0 +1,306 @@
+SX-ELKS: Text Editor scroll bar and mouse wheel
+
+- nxedit: a scroll bar right of the text, beside the text rows (the
+  status line keeps the full width). Arrows scroll a line and repeat
+  while held, a click in the track scrolls a page, the thumb can be
+  dragged. The thumb is drawn again only when it moves or changes size.
+- The wheel (GR_EVENT_MASK_WHEEL, patch 0017) scrolls three lines, over
+  the text or the scroll bar.
+- Scrolling moves the view only; the cursor stays on its line, and the
+  next key brings it back into view, as before.
+
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+index afd799f..f09e525 100644
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -1107,6 +1107,11 @@ static void draw_cursor(void)
+ }
+ 
+ /* SX-ELKS: a grey status bar with the file name and "Modified" */
++/* SX-ELKS: the scroll bar right of the text (see sb_draw) */
++#define SB_W        16
++static GR_WINDOW_ID sbar;
++static void sb_draw(int force);
++
+ static void draw_status(void)
+ {
+     char status[96];
+@@ -1179,6 +1184,7 @@ static void redraw(void)
+     }
+ 
+     draw_status();
++    sb_draw(0);
+     GrFlush();
+ }
+ 
+@@ -1220,6 +1226,7 @@ static void repaint_after_key(unsigned short old_cx, unsigned short old_cy,
+         break;
+     }
+ 
++    sb_draw(0);         /* the thumb, if the number of lines changed */
+     GrFlush();
+ }
+ 
+@@ -1857,7 +1864,7 @@ static void set_title(void)
+ 
+ static void draw_mbar(void)
+ {
+-    ui_fill(mbar, C_FACE, 0, 0, WIN_W, MBAR_H);
++    ui_fill(mbar, C_FACE, 0, 0, WIN_W + SB_W, MBAR_H);
+     if (fmenu && fm_which == MN_FILE) {
+         ui_box(mbar, 2, 1, 34, MBAR_H - 2, C_SHADOW, C_WHITE);
+         ui_text(mbar, C_BLACK, 10, (MBAR_H - ufont_h) / 2 + 1, "File");
+@@ -2547,7 +2554,7 @@ static int fm_key(int ch)
+ /* BUTTON_UP too: then a press grabs the mouse for the text area, instead
+    of passing on to the window manager's frame, and a drag reaches us */
+ #define TEXT_EVENTS (GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
+-                     GR_EVENT_MASK_BUTTON_UP)
++                     GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_WHEEL)
+ 
+ /* the text position at x, y in the text area, kept inside the document;
+    above or below the text it is the line just past the visible ones */
+@@ -2686,6 +2693,129 @@ static void text_button_up(void)
+ 
+ /* ---------- Nano-X setup and main ---------- */
+ 
++/* ---------- SX-ELKS: scroll bar and mouse wheel ---------- */
++
++static int sb_h;                /* height: the text rows, not the status line */
++static int sb_drag = -1;        /* dragging the thumb: where it was taken */
++static int sb_rep;              /* an arrow or the track held: lines per step */
++static int sb_rep_count;
++#define SB_EVENTS   (GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
++                     GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_WHEEL)
++
++static void sb_thumb(int *ty, int *th)
++{
++    int vis = visible_rows_count(), track = sb_h - 2 * SB_W;
++    int first = first_visible_line(), max = (int)line_count - vis;
++
++    *th = 0;
++    *ty = SB_W;
++    if (max <= 0 || track < 8)
++        return;
++    *th = (long)track * vis / line_count;
++    if (*th < 8)
++        *th = 8;
++    if (first > max)
++        first = max;
++    *ty = SB_W + (long)(track - *th) * first / max;
++}
++
++static void sb_raised(int x, int y, int w, int h)
++{
++    ui_fill(sbar, C_FACE, x, y, w, h);
++    GrSetGCForeground(ugc, C_WHITE);
++    GrLine(sbar, ugc, x, y, x + w - 2, y);
++    GrLine(sbar, ugc, x, y, x, y + h - 2);
++    GrSetGCForeground(ugc, C_BLACK);
++    GrLine(sbar, ugc, x, y + h - 1, x + w - 1, y + h - 1);
++    GrLine(sbar, ugc, x + w - 1, y, x + w - 1, y + h - 1);
++    GrSetGCForeground(ugc, C_SHADOW);
++    GrLine(sbar, ugc, x + 1, y + h - 2, x + w - 2, y + h - 2);
++    GrLine(sbar, ugc, x + w - 2, y + 1, x + w - 2, y + h - 2);
++}
++
++/* draw it; unless forced, only when the thumb has moved or changed size */
++static void sb_draw(int force)
++{
++    static int last_ty = -1, last_th = -1;
++    int ty, th, k, c = SB_W / 2 - 1;
++
++    if (!sbar || sb_h < 2 * SB_W)
++        return;
++    sb_thumb(&ty, &th);
++    if (!force && ty == last_ty && th == last_th)
++        return;
++    last_ty = ty;
++    last_th = th;
++    ui_fill(sbar, GR_RGB(224, 224, 224), 0, SB_W, SB_W, sb_h - 2 * SB_W);
++    sb_raised(0, 0, SB_W, SB_W);
++    sb_raised(0, sb_h - SB_W, SB_W, SB_W);
++    GrSetGCForeground(ugc, C_BLACK);
++    for (k = 0; k < 4; k++) {
++        GrLine(sbar, ugc, c - k, 6 + k, c + k, 6 + k);
++        GrLine(sbar, ugc, c - k, sb_h - 7 - k, c + k, sb_h - 7 - k);
++    }
++    if (th)
++        sb_raised(0, ty, SB_W, th);
++}
++
++/* show the text from line 'first' (the cursor stays where it is) */
++static void scroll_to(int first)
++{
++    int max = (int)line_count - visible_rows_count();
++
++    if (first > max)
++        first = max;
++    if (first < 0)
++        first = 0;
++    if (first == first_visible_line())
++        return;
++    scroll_y = first * LINE_HEIGHT;
++    redraw();
++}
++
++static void sb_button_down(int y)
++{
++    int ty, th, vis = visible_rows_count();
++
++    sb_rep_count = 0;
++    sb_thumb(&ty, &th);
++    if (y < SB_W)
++        sb_rep = -1;
++    else if (y >= sb_h - SB_W)
++        sb_rep = 1;
++    else if (th && y < ty)
++        sb_rep = -(vis - 1);
++    else if (th && y >= ty + th)
++        sb_rep = vis - 1;
++    else if (th) {
++        sb_drag = y - ty;       /* motion events only while dragging */
++        GrSelectEvents(sbar, SB_EVENTS | GR_EVENT_MASK_MOUSE_MOTION);
++        return;
++    } else
++        return;
++    scroll_to(first_visible_line() + sb_rep);
++}
++
++static void sb_motion(int y)
++{
++    int ty, th, track = sb_h - 2 * SB_W;
++    int max = (int)line_count - visible_rows_count();
++
++    sb_thumb(&ty, &th);
++    if (max <= 0 || track - th <= 0)
++        return;
++    scroll_to((int)((long)(y - sb_drag - SB_W) * max / (track - th)));
++}
++
++static void sb_place(void)
++{
++    sb_h = WIN_H - LINE_HEIGHT - 3;
++    if (sb_h < 2 * SB_W)
++        sb_h = 2 * SB_W;
++    GrMoveWindow(sbar, WIN_W, MBAR_H);
++    GrResizeWindow(sbar, SB_W, sb_h);
++}
++
+ static int nx_init(void)
+ {
+     GR_FONT_INFO    fi;
+@@ -2704,9 +2834,11 @@ static int nx_init(void)
+ 
+     /* SX-ELKS: a frame with the menu bar above the text area */
+     frame = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID,
+-        -1, -1, WIN_W, WIN_H + MBAR_H, C_FACE);
+-    mbar = GrNewWindow(frame, 0, 0, WIN_W, MBAR_H, 0, C_FACE, 0);
++        -1, -1, WIN_W + SB_W, WIN_H + MBAR_H, C_FACE);
++    mbar = GrNewWindow(frame, 0, 0, WIN_W + SB_W, MBAR_H, 0, C_FACE, 0);
+     win = GrNewWindow(frame, 0, MBAR_H, WIN_W, WIN_H, 0, BGCOLOR, 0);
++    sb_h = WIN_H - LINE_HEIGHT - 3;
++    sbar = GrNewWindow(frame, WIN_W, MBAR_H, SB_W, sb_h, 0, C_FACE, 0);
+ 
+     if (frame == 0 || win == 0) {
+         GrClose();
+@@ -2733,11 +2865,13 @@ static int nx_init(void)
+     GrSetGCBackground(gc, BGCOLOR);
+ 
+     GrSelectEvents(win, TEXT_EVENTS);
++    GrSelectEvents(sbar, SB_EVENTS);
+     GrSelectEvents(mbar, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
+     GrSelectEvents(frame, GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ |
+                    GR_EVENT_MASK_UPDATE);
+ 
+     GrMapWindow(win);
++    GrMapWindow(sbar);
+     GrMapWindow(mbar);
+     GrMapWindow(frame);
+     set_title();
+@@ -2787,11 +2921,23 @@ int main(int argc, char **argv)
+     quit = 0;
+ 
+     while (!quit && !quit_now) {
+-        GrGetNextEvent(&ev);
++        if (sb_rep)             /* a scroll arrow held: wait, then repeat */
++            GrGetNextEventTimeout(&ev, sb_rep_count ? 60L : 350L);
++        else
++            GrGetNextEvent(&ev);
+ 
+         switch (ev.type) {
++        case GR_EVENT_TYPE_TIMEOUT:
++            if (sb_rep) {
++                sb_rep_count++;
++                scroll_to(first_visible_line() + sb_rep);
++            }
++            break;
++
+         case GR_EVENT_TYPE_EXPOSURE:
+-            if (ev.exposure.wid == win)
++            if (ev.exposure.wid == sbar)
++                sb_draw(1);
++            else if (ev.exposure.wid == win)
+                 redraw();
+             else if (ev.exposure.wid == mbar)
+                 draw_mbar();
+@@ -2802,6 +2948,14 @@ int main(int argc, char **argv)
+             break;
+ 
+         case GR_EVENT_TYPE_BUTTON_DOWN:
++            if (ev.button.changebuttons &
++                (GR_BUTTON_SCROLLUP | GR_BUTTON_SCROLLDN)) {
++                /* the wheel: three lines at a time */
++                if (dlg_kind == D_NONE && !fmenu)
++                    scroll_to(first_visible_line() +
++                        ((ev.button.changebuttons & GR_BUTTON_SCROLLUP) ? -3 : 3));
++                break;
++            }
+             GrSetFocus(frame);          /* a click makes the editor active */
+             if (dlg && ev.button.wid == dlg) {
+                 dlg_button(ev.button.x, ev.button.y, ev.button.time);
+@@ -2823,10 +2977,20 @@ int main(int argc, char **argv)
+                     fm_close();
+                 else
+                     text_button_down(&ev.button);
++            } else if (ev.button.wid == sbar) {
++                if (fmenu)
++                    fm_close();
++                else
++                    sb_button_down(ev.button.y);
+             }
+             break;
+ 
+         case GR_EVENT_TYPE_BUTTON_UP:
++            sb_rep = 0;
++            if (sb_drag >= 0) {
++                sb_drag = -1;
++                GrSelectEvents(sbar, SB_EVENTS);
++            }
+             if (dragging)
+                 text_button_up();
+             break;
+@@ -2836,6 +3000,8 @@ int main(int argc, char **argv)
+                 fm_select(fm_hit(ev.mouse.y));
+             else if (dragging && ev.mouse.wid == win)
+                 text_drag(ev.mouse.x, ev.mouse.y);
++            else if (sb_drag >= 0 && ev.mouse.wid == sbar)
++                sb_motion(ev.mouse.y);
+             break;
+ 
+         case GR_EVENT_TYPE_KEY_DOWN:
+@@ -2866,12 +3032,13 @@ int main(int argc, char **argv)
+             /* maximized, restored or resized by the window manager */
+             if (ev.update.wid == frame && ev.update.utype == GR_UPDATE_SIZE &&
+                 ev.update.height > MBAR_H + 3 * LINE_HEIGHT) {
+-                WIN_W = ev.update.width;
++                WIN_W = ev.update.width - SB_W;
+                 WIN_H = ev.update.height - MBAR_H;
+                 if (fmenu)
+                     fm_close();
+-                GrResizeWindow(mbar, WIN_W, MBAR_H);
++                GrResizeWindow(mbar, WIN_W + SB_W, MBAR_H);
+                 GrResizeWindow(win, WIN_W, WIN_H);
++                sb_place();
+                 keep_cursor_visible();
+                 GrClearWindow(win, GR_TRUE);
+                 draw_mbar();
