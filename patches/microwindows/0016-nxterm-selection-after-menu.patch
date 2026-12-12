@@ -1,0 +1,45 @@
+SX-ELKS: Terminal selection stays right when a window over it closes
+
+- nxterm: after an exposure (the right-click menu or another window
+  closed over the terminal) the screen copy repaints whole character
+  cells, also those only partly inside the exposed rectangle, but the
+  selection was inverted again only inside the rectangle. Cells at its
+  edges came back half inverted, and dropping the selection later left
+  black bars (seen in QEMU after right-click > Copy). Now the selection
+  is inverted over the same whole cells.
+
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index 0ff0940..2b93902 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -1420,6 +1420,19 @@ sel_invert_in(int x, int y, int w, int h)
+     GrSetGCMode(gc1, GR_MODE_COPY);
+ }
+ 
++/*
++ * After sh_expose: it paints whole cells, also those only partly in the
++ * exposed rectangle, so invert the selection over the same whole cells.
++ */
++static void
++sel_expose(int x, int y, int w, int h)
++{
++    int     r0 = y / fonh, r1 = (y + h + fonh - 1) / fonh;
++    int     c0 = x / fonw, c1 = (x + w + fonw - 1) / fonw;
++
++    sel_invert_in(c0 * fonw, r0 * fonh, (c1 - c0) * fonw, (r1 - r0) * fonh);
++}
++
+ static void
+ sel_invert(void)
+ {
+@@ -1745,8 +1758,8 @@ term(void)
+             hide_cursor();
+             sh_expose(wevent.exposure.x, wevent.exposure.y,
+                       wevent.exposure.width, wevent.exposure.height);
+-            sel_invert_in(wevent.exposure.x, wevent.exposure.y,
+-                          wevent.exposure.width, wevent.exposure.height);
++            sel_expose(wevent.exposure.x, wevent.exposure.y,
++                       wevent.exposure.width, wevent.exposure.height);
+             break;
+ 
+         case GR_EVENT_TYPE_FDINPUT:
