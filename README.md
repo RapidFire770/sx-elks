@@ -163,9 +163,16 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
   only freed when it is emptied.
 - Every window gets Win95 colours and title bars (bold title, minimize and
   [X] buttons) from `patches/microwindows/0002-win95-window-look.patch` and
-  `0004-win95-minimize.patch`. The maximize button is shown greyed out,
-  because the ELKS programs can't be resized. `0003-sx-app-looks.patch` gives
-  the Terminal and Text Editor white typing areas and plain window titles.
+  `0004-win95-minimize.patch`. Programs that can be resized (Files, Text
+  Editor, Terminal) maximize with the middle button or resize by dragging the
+  bottom-right corner; for the others it is greyed out.
+  `0003-sx-app-looks.patch` gives the Terminal and Text Editor white typing
+  areas and plain window titles.
+- Terminal (`nxterm`): resizes and maximizes (up to 106 x 34 characters;
+  ELKS programs still see 80 x 25, but the shell's output wraps at the new
+  width). Lines that scroll off the top are kept (about 300 lines, text only):
+  scroll back with the scroll bar or the mouse wheel; a key or new output goes
+  back to the bottom. Drag to select text, right-click for Copy and Paste.
 
 The icons are pixel art drawn by `src/sxdesk/gen_icons.py`, which writes
 `icons.h` (one letter per pixel, so small fixes can be made by hand). The old
