@@ -87,6 +87,7 @@ static char status[80];
 static GR_WINDOW_ID win, dlg;
 static GR_GC_ID gc, gcb;
 #include "sxfield.h"
+#include "sxpaint.h"
 static int font_h = 13;
 
 /* double-click */
@@ -652,15 +653,20 @@ static void draw_list(void)
 	text(win, C_BLACK, COL_SIZE, LIST_Y + 2 + (HEAD_H - font_h) / 2, "Size");
 	text(win, C_BLACK, COL_STATE, LIST_Y + 2 + (HEAD_H - font_h) / 2, "On this PC");
 	for (i = top; i < top + ROWS; i++)
-		draw_row(i);
+		if (in_paint(0, LIST_Y + 2 + HEAD_H + (i - top) * ROW_H, WIN_W, ROW_H))
+			draw_row(i);
 }
 
 static void draw_all(void)
 {
-	draw_top();
-	draw_list();
-	draw_bottom();
-	draw_status();
+	if (in_paint(0, 0, WIN_W, TOP_H))
+		draw_top();
+	if (in_paint(0, LIST_Y, WIN_W, LIST_H))
+		draw_list();
+	if (in_paint(0, ABOUT_Y, WIN_W, STAT_Y - ABOUT_Y))
+		draw_bottom();
+	if (in_paint(0, STAT_Y, WIN_W, WIN_H - STAT_Y))
+		draw_status();
 }
 
 static void select_row(int i)
@@ -877,11 +883,17 @@ int main(int argc, char **argv)
 	load_list();
 
 	for (;;) {
-		GrGetNextEvent(&ev);
+		if (ex_on)		/* exposures: paint once they have all come */
+			GrGetNextEventTimeout(&ev, EXPOSE_WAIT);
+		else
+			GrGetNextEvent(&ev);
 		switch (ev.type) {
+		case GR_EVENT_TYPE_TIMEOUT:
+			expose_paint(draw_all);
+			break;
 		case GR_EVENT_TYPE_EXPOSURE:
 			if (ev.exposure.wid == win)
-				draw_all();
+				expose_add(&ev.exposure);
 			else if (dlg && ev.exposure.wid == dlg)
 				dlg_draw();
 			break;

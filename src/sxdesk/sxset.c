@@ -35,6 +35,7 @@
 #include <time.h>
 #include "nano-X.h"
 #include "sxconf.h"
+#include "sxpaint.h"
 
 #ifndef BINDIR
 #define BINDIR		"/bin/"
@@ -1667,12 +1668,17 @@ static void draw_all(void)
 {
 	int b;
 
-	draw_tabs();
-	draw_panel();
-	draw_page();
-	fill(C_FACE, 0, PANEL_Y + PANEL_H, WIN_W, WIN_H - PANEL_Y - PANEL_H);
-	for (b = 0; b < 3; b++)
-		draw_button(b);
+	if (in_paint(0, 0, WIN_W, PANEL_Y + PANEL_H)) {
+		draw_tabs();
+		draw_panel();	/* the frame and the chosen tab: quick */
+	}
+	if (in_paint(PANEL_X + 2, PANEL_Y + 2, PANEL_W - 4, PANEL_H - 4))
+		draw_page();
+	if (in_paint(0, PANEL_Y + PANEL_H, WIN_W, WIN_H - PANEL_Y - PANEL_H)) {
+		fill(C_FACE, 0, PANEL_Y + PANEL_H, WIN_W, WIN_H - PANEL_Y - PANEL_H);
+		for (b = 0; b < 3; b++)
+			draw_button(b);
+	}
 }
 
 static void set_page(int p)
@@ -1687,10 +1693,38 @@ static void set_page(int p)
 	draw_page();
 }
 
-/* something on the page changed: redraw what shows it */
-static void choice_changed(void)
+/*
+ * Something on the page changed (old is the choice before): redraw only
+ * the parts that show it, not the whole page. On the Desktop page the
+ * little screen picture is the slow part; it is drawn only when the
+ * wallpaper or the colour changed.
+ */
+static void choice_changed(const struct choice *old)
 {
-	draw_page();
+	switch (page) {
+	case P_DESKTOP:
+		if (old->wall != cur.wall)
+			draw_wall_list();
+		if (old->color != cur.color)
+			draw_swatches();
+		if (desk_color_of(old) != desk_color_of(&cur) || old->wall != cur.wall)
+			draw_screen_picture();
+		break;
+	case P_COLORS:
+		draw_theme_list();
+		draw_colors_preview();
+		break;
+	case P_TERMINAL:
+		radio(24, LOOK_Y + old->look * LOOK_ROW + 11, 0);
+		radio(24, LOOK_Y + cur.look * LOOK_ROW + 11, 1);
+		break;
+	case P_MOUSE:
+		radio(32, MOUSE_Y + 27 + old->mouse * MOUSE_ROW, 0);
+		radio(32, MOUSE_Y + 27 + cur.mouse * MOUSE_ROW, 1);
+		break;
+	default:
+		draw_page();
+	}
 	draw_button(B_APPLY);
 }
 
@@ -1735,7 +1769,7 @@ static void page_click(int x, int y)
 		return;
 	}
 	if (memcmp(&old, &cur, sizeof(cur)))
-		choice_changed();
+		choice_changed(&old);
 }
 
 /*
@@ -1744,6 +1778,7 @@ static void page_click(int x, int y)
 static void page_key(int dir)
 {
 	int *v = NULL, n = 0;
+	struct choice old;
 
 	switch (page) {
 	case P_DESKTOP:	v = &cur.wall;	n = nwalls;	break;
@@ -1756,8 +1791,9 @@ static void page_key(int dir)
 	}
 	if (*v + dir < 0 || *v + dir >= n)
 		return;
+	old = cur;
 	*v += dir;
-	choice_changed();
+	choice_changed(&old);
 }
 
 static void button_action(int b)
@@ -1769,8 +1805,10 @@ static void button_action(int b)
 		apply();
 	if (b == B_APPLY) {
 		draw_button(B_APPLY);
-		if (page == P_DESKTOP || page == P_COLORS)
-			draw_page();	/* highlight colour, saved desktop */
+		if (page == P_DESKTOP)
+			draw_wall_list();	/* in the saved highlight colour */
+		else if (page == P_COLORS)
+			draw_colors_preview();	/* on the saved desktop colour */
 		return;
 	}
 	GrClose();
@@ -1854,7 +1892,7 @@ int main(int argc, char **argv)
 {
 	GR_SCREEN_INFO si;
 	GR_EVENT ev;
-	int i, dirty = 0;
+	int i;
 
 	if (GrOpen() < 0) {
 		fprintf(stderr, "sxset: cannot open Nano-X\n");
@@ -1886,8 +1924,8 @@ int main(int argc, char **argv)
 		/* exposures come in pieces: paint once they have all arrived */
 		if (rep_f >= 0)		/* an arrow held down: first wait, then repeat */
 			GrGetNextEventTimeout(&ev, rep_count ? 70L : 400L);
-		else if (dirty)
-			GrGetNextEventTimeout(&ev, 20L);
+		else if (ex_on)
+			GrGetNextEventTimeout(&ev, EXPOSE_WAIT);
 		else if (page == P_DATETIME && !dt_edited && edit_f < 0 && drop_f < 0)
 			GrGetNextEventTimeout(&ev, 1000L);	/* the clock moves */
 		else
@@ -1898,21 +1936,22 @@ int main(int argc, char **argv)
 				rep_count++;
 				repeat_tick();
 			}
-			if (dirty) {
-				if (drop_f >= 0)
-					drop_forget();	/* the repaint covers it */
+			if (ex_on && drop_f >= 0) {
+				drop_forget();	/* a whole repaint covers the list */
+				ex_on = 0;
 				draw_all();
-			} else if (page == P_DATETIME && !dt_edited && edit_f < 0 &&
+			} else if (ex_on)
+				expose_paint(draw_all);	/* only what was uncovered */
+			else if (page == P_DATETIME && !dt_edited && edit_f < 0 &&
 			    drop_f < 0 && rep_f < 0) {
 				int m = dt_min;
 				dt_from_clock();
 				if (m != dt_min)
 					redraw_time_fields();
 			}
-			dirty = 0;
 			break;
 		case GR_EVENT_TYPE_EXPOSURE:
-			dirty = 1;
+			expose_add(&ev.exposure);
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN:
 			GrSetFocus(win);
