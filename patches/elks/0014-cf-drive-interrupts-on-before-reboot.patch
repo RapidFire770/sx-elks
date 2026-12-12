@@ -1,0 +1,88 @@
+SX-ELKS: reboot hung in the BIOS on the Book386 (CF card left with interrupts off)
+
+Restart (from the desktop or `reboot`) reset the laptop, but the AMIBIOS
+stopped after listing "Pri Master: ... CF 2GB" with a blinking cursor.
+
+The CF driver (ata.c) sets nIEN in the drive's device control register at
+start, so the drive never raises IRQ 14. A reboot through the keyboard
+controller resets only the CPU, so the drive keeps nIEN set, and the
+BIOS's first INT 13h read waits for an interrupt that never comes. It
+likely only appeared once the protected-mode kernel (which uses the CF driver
+instead of the BIOS) became the main image.
+
+- ata.c: new ata_reboot_prep(): a software reset (SRST) of the drive with
+  nIEN clear, which turns its interrupts back on and drops any 8-bit
+  transfer setting, then waits for it to be ready. Port I/O and counted
+  loops only, so it is safe in the keyboard interrupt (Ctrl+Alt+Del).
+- reset-ibm.c: hard_reset_now() calls it first.
+
+diff --git a/elks/arch/i86/drivers/block/ata.c b/elks/arch/i86/drivers/block/ata.c
+index a5e0bae..a1c40f3 100644
+--- a/elks/arch/i86/drivers/block/ata.c
++++ b/elks/arch/i86/drivers/block/ata.c
+@@ -389,6 +389,31 @@ static int ATPROC ata_identify(unsigned int drive, unsigned char __far *buf)
+ /**
+  * reset the ATA interface
+  */
++/**
++ * SX-ELKS: put the drive back the way the BIOS expects it, before a reboot.
++ * ata_reset() leaves drive interrupts off (nIEN), and a reboot resets only
++ * the CPU, not the drive. The BIOS then waits forever for the interrupt of
++ * its first disk read: on the Book386 the reboot stopped after the BIOS
++ * listed "Pri Master: ... CF". A software reset (SRST) with nIEN clear
++ * turns interrupts back on and drops any 8-bit transfer setting. Only port
++ * I/O and counted loops: it runs from the keyboard interrupt too.
++ */
++void ATPROC ata_reboot_prep(void)
++{
++    unsigned int n;
++
++    if (!ata_ctrl_port)
++        return;
++    outb(0x04, ata_ctrl_port);          // SRST on, nIEN off
++    for (n = 0; n < 5000; n++)          // a few ms
++        inb(0x80);
++    outb(0x00, ata_ctrl_port);          // SRST off, drive interrupts on
++    for (n = 0; n < 5000; n++)
++        inb(0x80);
++    for (n = 0; n < 0xFFFF && (INB(ATA_REG_STATUS) & ATA_STATUS_BSY); n++)
++        inb(0x80);
++}
++
+ int ATPROC ata_reset(void)
+ {
+     unsigned char byte;
+diff --git a/elks/arch/i86/kernel/reset-ibm.c b/elks/arch/i86/kernel/reset-ibm.c
+index 03d9a79..0729588 100644
+--- a/elks/arch/i86/kernel/reset-ibm.c
++++ b/elks/arch/i86/kernel/reset-ibm.c
+@@ -1,4 +1,7 @@
+ #include <linuxmt/config.h>
++#include <linuxmt/kernel.h>
++#include <linuxmt/genhd.h>
++#include <linuxmt/ata.h>
+ #include <arch/system.h>
+ #include <arch/io.h>
+ 
+@@ -13,6 +16,9 @@ void ctrl_alt_del(void)
+ 
+ void hard_reset_now(void)
+ {
++#ifdef CONFIG_BLK_DEV_ATA_CF
++    ata_reboot_prep();      /* SX-ELKS: or the BIOS hangs reading the CF card */
++#endif
+ #ifdef CONFIG_286_PMODE
+     /*
+      * SX-ELKS: in protected mode the real mode jump below only faults.
+diff --git a/elks/include/linuxmt/ata.h b/elks/include/linuxmt/ata.h
+index d7d6308..dc56bb3 100644
+--- a/elks/include/linuxmt/ata.h
++++ b/elks/include/linuxmt/ata.h
+@@ -78,6 +78,7 @@
+ extern int ata_mode;        /* ATA CF driver operating mode, /bootopts xtide= */
+ 
+ int ATPROC ata_reset(void);
++void ATPROC ata_reboot_prep(void);  /* SX-ELKS: drive interrupts back on */
+ struct drive_infot;
+ int ATPROC ata_init(int drive, struct drive_infot *drivep);
+ int ATPROC ata_read(unsigned int drive, sector_t sector, char *buf, ramdesc_t seg);
