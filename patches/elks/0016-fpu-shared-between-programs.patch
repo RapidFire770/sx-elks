@@ -1,25 +1,31 @@
 SX-ELKS: share the 287/387 math coprocessor between programs
 
 ELKS kept no coprocessor state for each program, so two programs using
-the 387 at once spoiled each other's numbers. This saves it lazily, the
-way Linux did on the 386:
+the 387 at once spoiled each other's numbers.
 
 - arch/i86/kernel/fpu.c (new): fpu_init() looks for a coprocessor on a
   286 or later (FNINIT, then status 0 and control word 0x037F, with EM
   and TS cleared for the test and put back if there is none), sets MP
   and prints "Math coprocessor found, shared between programs".
-  The coprocessor belongs to one task. Switching to any other task sets
-  TS, so that task's first coprocessor instruction raises exception 7
-  (INT 7, real and protected mode alike). fpu_trap() then saves the
-  owner's state (FNSAVE, 94 bytes) and loads the new task's (FRSTOR),
-  or starts it fresh with FNINIT, using a 94-byte area from the kernel
-  heap. The area is freed when the task exits or execs. Programs that
-  never use the 387 cost nothing. Without a coprocessor nothing changes.
+  The coprocessor belongs to one task at a time. A program that hasn't
+  used it runs with TS set, so its first coprocessor instruction raises
+  exception 7 (INT 7, real and protected mode alike). fpu_trap() then
+  saves the owner's state (FNSAVE, 94 bytes) and gives the program a
+  94-byte area from the kernel heap and a fresh coprocessor (FNINIT).
+  After that, fpu_switch() puts a program's state back (FRSTOR) when it
+  is switched in and another program had the coprocessor in between.
+  That can't be left to a trap: every return from a trap goes through
+  schedule(), which runs the next program first, so two programs
+  computing at once took the coprocessor from each other on every trap
+  and both hung (seen in QEMU). The area is freed when the program exits
+  or execs. Programs that never use the 387 cost nothing. Without a
+  coprocessor nothing changes.
 - irq.c/irq.h: INT 7 goes to fpu_trap (index IDX_FPU 20) when one was
   found. This is done last in irq_init(): printk enables interrupts, and
   in protected mode a timer interrupt before the PIC is moved off the CPU
-  exception vectors panics ("unhandled PM fault ... EXC 0008"). sched.c calls fpu_switch() before each task switch; exit.c and
-  exec.c call fpu_release().
+  exception vectors panics ("unhandled PM fault ... EXC 0008").
+- sched.c calls fpu_switch() before each task switch; exit.c and exec.c
+  call fpu_release().
 - The Fractal program (src/sxdesk/sxfract.c) uses it.
 
 diff --git a/elks/arch/i86/kernel/Makefile b/elks/arch/i86/kernel/Makefile
@@ -37,23 +43,24 @@ index a8b0fc2..cd6590e 100644
  ifeq ($(CONFIG_ARCH_PC98), y)
 diff --git a/elks/arch/i86/kernel/fpu.c b/elks/arch/i86/kernel/fpu.c
 new file mode 100644
-index 0000000..21ab53e
+index 0000000..c92ae68
 --- /dev/null
 +++ b/elks/arch/i86/kernel/fpu.c
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,176 @@
 +/*
 + * SX-ELKS: share a 287/387 math coprocessor between programs.
 + *
 + * ELKS saved no coprocessor state on a task switch, so two programs using
-+ * the 387 would spoil each other's numbers. This does it lazily, as Linux
-+ * did on the 386: the coprocessor belongs to one task (fpu_owner). When
-+ * another task is switched in, the TS bit of the machine status word is
-+ * set, so that task's first coprocessor instruction raises exception 7
-+ * (device not available, in real and protected mode alike on a 286 or
-+ * later). The handler saves the owner's state (FNSAVE, 94 bytes) and loads
-+ * the new task's (FRSTOR), or starts it fresh (FNINIT) the first time.
-+ * Programs that never use the 387 cost nothing; one that does gets a
-+ * 94-byte save area from the kernel heap until it exits or execs.
++ * the 387 would spoil each other's numbers. Now the coprocessor belongs to
++ * one task (fpu_owner) at a time. A program's first coprocessor instruction
++ * raises exception 7 (device not available, in real and protected mode
++ * alike on a 286 or later), as TS in the machine status word is set while
++ * it runs; the handler gives it a 94-byte save area from the kernel heap
++ * and a fresh coprocessor (FNINIT), after saving the owner's state (FNSAVE).
++ * From then on the switch to that program puts its state back (FRSTOR)
++ * when another program had the coprocessor in between. Programs that never
++ * use the 387 cost nothing. The area is freed when the program exits or
++ * execs.
 + *
 + * The coprocessor instructions are written as bytes: the kernel is
 + * assembled for the 8086.
@@ -152,7 +159,7 @@ index 0000000..21ab53e
 +            fnsave(a);          /* FNSAVE also leaves the chip initialized */
 +    }
 +    fpu_owner = current;
-+    a = fpu_area[i];
++    a = i < FPU_TASKS ? fpu_area[i] : NULL;
 +    if (a) {
 +        frstor(a);
 +        return;
@@ -168,15 +175,36 @@ index 0000000..21ab53e
 +    fninit();
 +}
 +
-+/* switching to next: it may use the coprocessor only if it owns it */
++/*
++ * Switching to next. A program that has used the coprocessor gets its state
++ * back right here, if another program had it meanwhile. That can't wait for
++ * its next coprocessor instruction to trap: the return from every trap from
++ * a program goes through schedule(), which runs the next program first, so
++ * two programs computing at once would take the coprocessor from each other
++ * on every trap and neither would get on. Programs that haven't used it yet
++ * run with TS set, so their first use traps (fpu_trap).
++ */
 +void fpu_switch(struct task_struct *next)
 +{
++    int i = next - task;
++    unsigned char *a;
++
 +    if (!fpu_present)
 +        return;
-+    if (next == fpu_owner)
++    if (next == fpu_owner) {
 +        clts();
-+    else
++        return;
++    }
++    a = i < FPU_TASKS ? fpu_area[i] : NULL;
++    if (!a) {
 +        set_ts();
++        return;
++    }
++    clts();
++    if (fpu_owner && fpu_area[fpu_owner - task])
++        fnsave(fpu_area[fpu_owner - task]);
++    frstor(a);
++    fpu_owner = next;
 +}
 +
 +/* the task exits or runs a new program: its coprocessor state goes */
