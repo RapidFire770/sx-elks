@@ -1,0 +1,52 @@
+SX-ELKS: VGA copies downward onto themselves no longer smear
+
+- vga_to_vga_blit (the path for copies that aren't byte aligned) always
+  went from the top row down. A copy to a lower place on the screen
+  that overlaps itself, such as the Terminal scrolling back through its
+  history or Files scrolling up, then copied its own first rows again
+  and again over the rest. It now goes bottom row first when the
+  destination is lower, like memmove. The byte-aligned path already did.
+
+diff --git a/src/drivers/vgaplan4_mem.c b/src/drivers/vgaplan4_mem.c
+index 6fd063d..1792b2b 100644
+--- a/src/drivers/vgaplan4_mem.c
++++ b/src/drivers/vgaplan4_mem.c
+@@ -236,7 +236,7 @@ vga_to_vga_blit(PSD dstpsd, MWCOORD dstx, MWCOORD dsty, MWCOORD w, MWCOORD h,
+ 	PSD srcpsd, MWCOORD srcx, MWCOORD srcy, int op)
+ {
+ 	MWCOORD	i, x1, x2;
+-	int	plane;
++	int	plane, up;
+ 	FARADDR	dst;
+ 	FARADDR	src;
+ 
+@@ -266,6 +266,13 @@ vga_to_vga_blit(PSD dstpsd, MWCOORD dstx, MWCOORD dsty, MWCOORD w, MWCOORD h,
+ 	x1 = dstx;
+ 	dst = SCREENBASE(dstpsd) + (x1>>3) + dsty * BYTESPERLINE(dstpsd);
+ 	src = SCREENBASE(srcpsd) + (srcx>>3) + srcy * BYTESPERLINE(srcpsd);
++	/* SX-ELKS: a copy down onto itself goes bottom row first, like memmove;
++	 * top first smeared the first rows over the rest */
++	up = dsty > srcy;
++	if (up) {
++		dst += (unsigned)(h - 1) * BYTESPERLINE(dstpsd);
++		src += (unsigned)(h - 1) * BYTESPERLINE(srcpsd);
++	}
+ 	while(--h >= 0) {
+ 		for(plane=0; plane<4; ++plane) {
+ 			FARADDR d = dst;
+@@ -300,8 +307,13 @@ vga_to_vga_blit(PSD dstpsd, MWCOORD dstx, MWCOORD dsty, MWCOORD w, MWCOORD h,
+ 				PUTBYTE_FP(d, GETBYTE_FP(s));
+ 			}
+ 		}
+-		dst += BYTESPERLINE(dstpsd);
+-		src += BYTESPERLINE(srcpsd);
++		if (up) {
++			dst -= BYTESPERLINE(dstpsd);
++			src -= BYTESPERLINE(srcpsd);
++		} else {
++			dst += BYTESPERLINE(dstpsd);
++			src += BYTESPERLINE(srcpsd);
++		}
+ 	}
+ 	set_write_planes(0x0f);
+ 	set_enable_sr(0x0f);
