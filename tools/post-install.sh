@@ -72,5 +72,29 @@ if [ -n "${SX_STORE_OUT:-}" ]; then
     storepkg tetris tetris "Text Tetris" "Tetris in a Terminal"
 fi
 
+# System Update (sxpkg's system=yes package): the desktop programs and apps
+# of this build, so a card can be brought up to date from the Store instead
+# of being written again. Not the kernel or the settings in /etc. The
+# version is the commit time (UTC); the card keeps its own in /etc/sxsys.ver.
+sysver=$(TZ=UTC git -C "$top" log -1 --format=%cd --date=format-local:%y%m%d.%H%M 2>/dev/null ||
+         date -u +%y%m%d.%H%M)
+echo "$sysver" > "$root/etc/sxsys.ver"
+if [ -n "${SX_STORE_OUT:-}" ]; then
+    pkg=$(mktemp -d)
+    mkdir -p "$pkg/sys/bin" "$pkg/sys/lib/sxdesk"
+    for f in sxdesk sxfiles sxstore sxset sxpkg nettime nano-x nxterm nxedit \
+             nxcalc nxclock nxjpeg nxworld nxmine nxtetris nxselect nxmsg \
+             setmouse netsetup; do
+        [ -f "$root/bin/$f" ] && cp -p "$root/bin/$f" "$pkg/sys/bin/"
+    done
+    cp -p "$root"/lib/sxdesk/* "$pkg/sys/lib/sxdesk/" 2>/dev/null || true
+    printf 'id=system\nname=System Update\nversion=%s\nsystem=yes\nabout=%s\n' \
+        "$sysver" "The latest desktop and programs from GitHub; restart afterwards" \
+        > "$pkg/app.txt"
+    tar --format=ustar --owner=0 --group=0 -C "$pkg" -cf "$SX_STORE_OUT/sxsys.tar" app.txt sys
+    echo "System Update $sysver: $(tar -tf "$SX_STORE_OUT/sxsys.tar" | grep -c -v /\$) files"
+    rm -rf "$pkg"
+fi
+
 # the desktop autostart and the login hint are in /etc/profile
 # (patches/elks/0004-boot-to-desktop-and-tmp-ramdisk.patch)

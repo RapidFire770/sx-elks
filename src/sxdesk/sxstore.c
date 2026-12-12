@@ -42,6 +42,9 @@
 #define CONF_FILE	"/etc/sxstore.conf"
 #define DOWNLOAD	DATA "/store.tar"
 #define LOG_FILE	"/tmp/sxstore.log"
+#ifndef SYS_VER
+#define SYS_VER		"/etc/sxsys.ver"	/* the system's version (sxpkg) */
+#endif
 
 #define C_BLACK		GR_RGB(0, 0, 0)
 #define C_DKGRAY	GR_RGB(128, 128, 128)
@@ -335,11 +338,14 @@ static long http_get(const char *path, int out, char *buf, int max)
 static void installed_version(struct pkg *p)
 {
 	char path[40], text[256], *v, *e;
-	int fd, n;
+	int fd, n, sys = !strcmp(p->id, "system");
 
 	p->installed = 0;
 	p->inst[0] = '\0';
-	snprintf(path, sizeof(path), DATA "/apps/%s.app", p->id);
+	if (sys)		/* the System Update: what the card has now */
+		strcpy(path, SYS_VER);
+	else
+		snprintf(path, sizeof(path), DATA "/apps/%s.app", p->id);
 	fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return;
@@ -347,6 +353,14 @@ static void installed_version(struct pkg *p)
 	close(fd);
 	text[n > 0 ? n : 0] = '\0';
 	p->installed = 1;
+	if (sys) {			/* SYS_VER is just the version */
+		n = strcspn(text, "\r\n");
+		if (n >= (int)sizeof(p->inst))
+			n = sizeof(p->inst) - 1;
+		memcpy(p->inst, text, n);
+		p->inst[n] = '\0';
+		return;
+	}
 	v = strstr(text, "version=");
 	if (v && (v == text || v[-1] == '\n')) {
 		v += 8;
@@ -524,7 +538,8 @@ static void remove_pkg(void)
 	char msg[80];
 	int r;
 
-	if (sel < 0 || sel >= npkgs || !pkgs[sel].installed)
+	if (sel < 0 || sel >= npkgs || !pkgs[sel].installed ||
+	    !strcmp(pkgs[sel].id, "system"))
 		return;
 	p = &pkgs[sel];
 	snprintf(msg, sizeof(msg), "Removing %s...", p->name);
@@ -603,7 +618,8 @@ static void draw_bottom(void)
 	}
 	button(win, INST_X, BTN_Y, BTN_W, p && has_update(p) ? "Update" : "Install",
 	       p && (!p->installed || has_update(p)));
-	button(win, REM_X, BTN_Y, BTN_W, "Remove", p && p->installed);
+	button(win, REM_X, BTN_Y, BTN_W, "Remove", p && p->installed &&
+	       strcmp(p->id, "system"));
 }
 
 static void draw_status(void)

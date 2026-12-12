@@ -28,6 +28,12 @@
  * Without -y it asks before changing anything. Afterwards it tells the
  * desktop (SXDESK_PID) to read the list again, so the program appears in
  * (or leaves) Start > Programs.
+ *
+ * A system update is a package whose app.txt says system=yes (and id=system,
+ * no run=), holding sys/<path> files: each goes to /<path> on the SX-ELKS
+ * partition, replacing the program that is there (written beside it first,
+ * so a failed write leaves the old one). Its version is kept in SYS_VER.
+ * It can't be removed. The build makes one (tools/post-install.sh).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,7 +53,11 @@
 #define LIBDIR		DATA "/lib"
 #define APPDIR		DATA "/apps"
 
-#define PATHLEN		80
+#define PATHLEN		128
+#ifndef SYSROOT
+#define SYSROOT		""		/* a test folder, for trying it on a PC */
+#endif
+#define SYS_VER		SYSROOT "/etc/sxsys.ver"
 #define MAXFILES	64
 #define MAXDIRS		16
 #define INFOMAX		1024
@@ -356,6 +366,109 @@ static void make_parents(const char *rel)
 	}
 }
 
+/* ---------- system update ---------- */
+
+static void read_line(const char *path, char *out, int max)
+{
+	int fd = open(path, O_RDONLY), n = 0;
+
+	if (fd >= 0) {
+		n = read(fd, out, max - 1);
+		close(fd);
+	}
+	out[n > 0 ? n : 0] = '\0';
+	out[strcspn(out, "\r\n")] = '\0';
+}
+
+static int sys_install(const char *file, int yes)
+{
+	char name[PATHLEN], path[PATHLEN], tmp[PATHLEN], ver[16], old[16], *slash;
+	long size, total = 0;
+	int fd, type, out, r = 0, count = 0, mode;
+
+	fd = open(file, O_RDONLY);
+	if (fd < 0)
+		die("can't open", file);
+	/* pass 1: check the names */
+	while (next_entry(fd, name, &size, &type)) {
+		if (!strcmp(name, "app.txt") || type == '5' || !strcmp(name, "sys")) {
+			body(fd, size, -1);
+			continue;
+		}
+		if (strncmp(name, "sys/", 4) || strstr(name, "..") || strlen(name) > 60)
+			die("a system update holds app.txt and sys/ only, not", name);
+		if (type != '0' && type != '\0')
+			die("only plain files can be installed, not", name);
+		total += size;
+		count++;
+		if (body(fd, size, -1) < 0)
+			die("the package is cut short:", file);
+	}
+	value(info, "version", ver, sizeof(ver));
+	read_line(SYS_VER, old, sizeof(old));
+	printf("System update %s: %d file%s, %ld KB\n", ver, count,
+	       count == 1 ? "" : "s", (total + 1023) / 1024);
+	printf("(system now: version %s)\n", old[0] ? old : "?");
+	if (!yes && !ask("Update the system?")) {
+		printf("Nothing changed.\n");
+		return 1;
+	}
+
+	/* pass 2: each file beside the old one, then in its place */
+	lseek(fd, 0L, SEEK_SET);
+	while (r == 0 && next_entry(fd, name, &size, &type)) {
+		if (strncmp(name, "sys/", 4)) {
+			body(fd, size, -1);
+			continue;
+		}
+		snprintf(path, sizeof(path), SYSROOT "%s", name + 3);	/* "/bin/x" */
+		if (type == '5') {
+			mkdir(path, 0755);
+			body(fd, size, -1);
+			continue;
+		}
+		strcpy(tmp, path);
+		slash = strrchr(tmp, '/');
+		strcpy(slash + 1, "sxpkg.tmp");
+		mode = (int)octal(hdr + 100, 8) & 0777;
+		out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, mode ? mode : 0755);
+		if (out < 0) {
+			fprintf(stderr, "sxpkg: can't write %s\n", tmp);
+			r = -1;
+			break;
+		}
+		if (body(fd, size, out) < 0 || close(out) < 0) {
+			fprintf(stderr, "sxpkg: can't write %s (is the disk full?)\n", path);
+			unlink(tmp);
+			r = -1;
+			break;
+		}
+		chmod(tmp, mode ? mode : 0755);
+		unlink(path);
+		if (rename(tmp, path) < 0) {
+			fprintf(stderr, "sxpkg: can't replace %s\n", path);
+			r = -1;
+			break;
+		}
+		printf("  %s\n", path);
+	}
+	close(fd);
+	if (r < 0) {
+		printf("The update stopped part way: the files above are new, the"
+		       " rest are as they were.\n");
+		return 1;
+	}
+	fd = open(SYS_VER, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0) {
+		write(fd, ver, strlen(ver));
+		write(fd, "\n", 1);
+		close(fd);
+	}
+	sync();
+	printf("Updated the system to %s. Restart to use it.\n", ver);
+	return 0;
+}
+
 static int install(const char *file, int yes)
 {
 	char name[PATHLEN], rel[40], path[PATHLEN], app[40], ver[16], old[16];
@@ -381,6 +494,15 @@ static int install(const char *file, int yes)
 		if (type == '5' || !strcmp(name, "bin") || !strcmp(name, "lib")) {
 			body(fd, size, -1);
 			continue;
+		}
+		if (!strncmp(name, "sys", 3) && (name[3] == '/' || !name[3])) {
+			char sys[4];
+
+			value(info, "system", sys, sizeof(sys));
+			if (info_len && sys[0] == 'y') {
+				close(fd);
+				return sys_install(file, yes);
+			}
 		}
 		if (type != '0' && type != '\0')
 			die("only plain files can be installed, not", name);
@@ -520,6 +642,8 @@ static int remove_app(const char *pid_in, int yes)
 	strncpy(pid, pid_in, 8);
 	pid[8] = '\0';
 	lower(pid);
+	if (!strcmp(pid, "system"))
+		die("the system can't be removed", NULL);
 	need_data();
 	if (read_app(pid) < 0)
 		die("nothing installed called", pid);

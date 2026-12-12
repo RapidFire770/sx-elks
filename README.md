@@ -249,10 +249,23 @@ are installed or have an update; Install / Update / Remove use `sxpkg`.
 On the PC (needs Python 3):
 
 ```sh
-curl -LO https://github.com/RapidFire770/sx-elks/releases/download/nightly/sx-elks-store.tar.gz
-tar xzf sx-elks-store.tar.gz        # sample packages in ./store
-python3 tools/store-server.py store # serves it on port 8386, prints the address
+python3 tools/store-server.py store --github   # port 8386, prints the address
 ```
+
+`--github` downloads the latest nightly packages from GitHub into `./store`
+at start, and again when the Store asks for the list (at most every 10
+minutes); your own packages in the folder are kept. Without it the server
+just serves the folder (the same packages are in the nightly release's
+`sx-elks-store.tar.gz`).
+
+**System Update.** The packages include `sxsys.tar`, shown in the Store as
+System Update with the build's version (`YYMMDD.HHMM` of the commit). It
+replaces the desktop programs and apps on the card (`/bin`: sxdesk, Files,
+Store, Settings, sxpkg, Nano-X and the nx programs, `/lib/sxdesk`
+wallpapers) with the ones from that build; restart afterwards. The kernel,
+`/bootopts` and your settings in `/etc` are left as they are, so changes to
+the kernel or the boot setup still need the card written again. The card's
+own version is in `/etc/sxsys.ver`. A System Update can't be removed.
 
 On the laptop, open the Store, press Server... and type the PC's address
 (for example `192.168.1.20`; `:8386` is added). It is kept in
