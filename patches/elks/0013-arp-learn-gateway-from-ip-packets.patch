@@ -1,0 +1,193 @@
+SX-ELKS: learn the gateway's address from IP packets; calmer ARP retries
+
+- ktcp arp.c/deveth.c: on the Book386's network the laptop's ARP requests
+  for the router went unanswered most of the time (158 sent, 7 replies),
+  so the router stayed "awaiting ARP reply" and internet time failed most
+  tries, while everything worked once the address was known. Now every IP
+  packet that arrives teaches ktcp its sender's MAC address: a packet
+  from a host on the LAN carries that host's address, and a packet sent
+  to us from beyond the LAN carries the gateway's. The DHCP reply comes
+  from the router, so the gateway is known as soon as the lease is set,
+  without ARP. A packet waiting for the address is sent then.
+- The gateway's entry is never pushed out of the 5-entry cache, and a
+  packet still waiting in an entry that is pushed out is freed (it
+  leaked).
+- While an address is unknown, ktcp now asks again and prints "eth:
+  DROPPING packet ..." at most once a second, instead of once for every
+  dropped packet, which filled the console and sent bursts of broadcast
+  ARP requests.
+
+diff --git a/elkscmd/ktcp/arp.c b/elkscmd/ktcp/arp.c
+index a9abf5a7..86bde831 100644
+--- a/elkscmd/ktcp/arp.c
++++ b/elkscmd/ktcp/arp.c
+@@ -28,6 +28,8 @@
+ 
+ struct arp_cache arp_cache [ARP_CACHE_MAX];
+ static void arp_prep_request(struct arp *, ipaddr_t);
++ipaddr_t arp_last_ip;
++unsigned long arp_last_time;
+ 
+ int arp_init (void)
+ {
+@@ -94,8 +96,16 @@ struct arp_cache *arp_cache_add(ipaddr_t ip_addr, eth_addr_t eth_addr)
+ 		debug_arp("arp: reusing unresolved entry for %s\n", in_ntoa(ip_addr));
+ 		return entry;
+ 	}
+-	/* Shift the whole cache */
++	/*
++	 * Shift the cache down, dropping the oldest entry. SX-ELKS: never
++	 * drop the gateway's entry (everything off the LAN needs it), and
++	 * free a packet that was still waiting in the dropped entry.
++	 */
+ 	entry = arp_cache + ARP_CACHE_MAX - 1;
++	if (gateway_ip && entry->ip_addr == gateway_ip)
++		entry--;
++	if (entry->ip_addr && entry->qpacket)
++		free(entry->qpacket - sizeof(struct ip_ll));
+ 	while (entry > arp_cache) {
+ 		memcpy (entry, entry - 1, sizeof (struct arp_cache));
+ 		entry--;
+@@ -202,6 +212,9 @@ void arp_request(ipaddr_t ipaddress)
+ {
+     struct arp arpreq;
+ 
++    arp_last_ip = ipaddress;
++    arp_last_time = Now;
++
+     debug_arp("arp: SEND request\n");
+ 
+     arp_prep_request(&arpreq, ipaddress);
+@@ -210,6 +223,56 @@ void arp_request(ipaddr_t ipaddress)
+     netstats.arpsndreqcnt++;
+ }
+ 
++/* Mark an entry known and send the packet that waited for it */
++static void arp_resolved(struct arp_cache *entry)
++{
++	entry->valid = 1;
++	if (entry->qpacket) {
++		debug_arp("arp: sending queued packet\n");
++		eth_sendpacket(entry->qpacket, entry->len, entry->eth_addr);
++		free(entry->qpacket - sizeof(struct ip_ll));
++		entry->qpacket = NULL;
++	}
++}
++
++/*
++ * SX-ELKS: learn a MAC address from an incoming IP packet. A packet from
++ * a host on the LAN carries that host's MAC; a packet sent to us from
++ * beyond the LAN came through the gateway and carries the gateway's MAC.
++ * The DHCP reply comes from the router, so the gateway is known as soon
++ * as the address is set, and ARP replies that go missing (seen on the
++ * Book386 with an OPNsense router) no longer leave the gateway unknown.
++ * Only entries in use are updated, except the gateway's, which is added.
++ */
++void arp_learn(ipaddr_t saddr, int to_us, eth_addr_t eth_addr)
++{
++	struct arp_cache *entry;
++	int routed = 0;
++	eth_addr_t old;
++
++	if (!local_ip || !saddr || saddr == local_ip || (eth_addr[0] & 1))
++		return;
++	if ((saddr & netmask_ip) != (local_ip & netmask_ip)) {
++		if (!to_us || !gateway_ip)
++			return;		/* routed: only trust what was sent to us */
++		saddr = gateway_ip;
++		routed = 1;
++	}
++	entry = arp_cache_get(saddr, old, 0);
++	if (entry && entry->valid && routed)
++		return;			/* another router may have sent it */
++	if (!entry) {
++		if (saddr != gateway_ip)
++			return;
++		entry = arp_cache_add(saddr, NULL);
++	}
++	if (!entry->valid || memcmp(entry->eth_addr, eth_addr, sizeof(eth_addr_t))) {
++		debug_arp("arp: learned %s (%s) from IP packet\n", in_ntoa(saddr), mac_ntoa(eth_addr));
++		memcpy(entry->eth_addr, eth_addr, sizeof(eth_addr_t));
++		arp_resolved(entry);
++	}
++}
++
+ /* Process incoming ARP packets */
+ void arp_recvpacket(unsigned char *packet, int size)
+ {
+@@ -228,15 +291,8 @@ void arp_recvpacket(unsigned char *packet, int size)
+ 		 * that asks about the network but doesn't answer our requests
+ 		 * (seen with an OPNsense gateway) could never be reached.
+ 		 */
+-		if (entry && !entry->valid) {
+-			entry->valid = 1;
+-			if (entry->qpacket) {
+-				debug_arp("arp: sending queued packet\n");
+-				eth_sendpacket(entry->qpacket, entry->len, entry->eth_addr);
+-				free(entry->qpacket - sizeof(struct ip_ll));
+-				entry->qpacket = NULL;
+-			}
+-		}
++		if (entry && !entry->valid)
++			arp_resolved(entry);
+ 		if (arp->ip_dest == local_ip) {
+ 			if (!entry)
+ 				arp_cache_add(arp->ip_src, arp->eth_src);
+diff --git a/elkscmd/ktcp/arp.h b/elkscmd/ktcp/arp.h
+index 6c23e8e3..651779e5 100644
+--- a/elkscmd/ktcp/arp.h
++++ b/elkscmd/ktcp/arp.h
+@@ -49,6 +49,10 @@ struct arp_cache {
+ #define ARP_VALID	1	/* retrieve valid eth_addr entry only*/
+ #define ARP_UPDATE	2	/* if present, update cache with passed eth_addr*/
+ 
++void arp_learn(ipaddr_t saddr, int to_us, eth_addr_t eth_addr);
++extern ipaddr_t arp_last_ip;		/* last ARP request sent: address and time */
++extern unsigned long arp_last_time;
++
+ /* Local ARP cache */
+ #define ARP_CACHE_MAX 5
+ extern struct arp_cache arp_cache [ARP_CACHE_MAX];
+diff --git a/elkscmd/ktcp/deveth.c b/elkscmd/ktcp/deveth.c
+index 20b05394..01c499ce 100644
+--- a/elkscmd/ktcp/deveth.c
++++ b/elkscmd/ktcp/deveth.c
+@@ -87,10 +87,17 @@ void eth_process(void)
+ 	  /* Accept only packets addressed to us or the limited broadcast
+ 	   * (255.255.255.255).  DHCP servers reply to the broadcast address
+ 	   * before the client has an assigned IP. */
+-	  if (iph->daddr != local_ip && iph->daddr != (ipaddr_t)-1)
++	  ipaddr_t saddr = iph->saddr;
++	  int to_us = (iph->daddr == local_ip);
++	  eth_addr_t src_mac;
++
++	  if (!to_us && iph->daddr != (ipaddr_t)-1)
+ 	      break;
++	  memcpy(src_mac, eth_head->eth_src, sizeof(eth_addr_t));
+ 	  /* strip link layer */
+ 	  ip_recvpacket (sbuf + sizeof(eth_head_t), len - sizeof(eth_head_t));
++	  /* after: a DHCP reply sets local_ip and gateway_ip */
++	  arp_learn(saddr, to_us, src_mac);
+ 	  break;
+   }
+ 
+@@ -129,9 +136,16 @@ void eth_route(unsigned char *packet, int len, ipaddr_t ip_addr)
+ 	entry = arp_cache_add(ip_addr, NULL);
+ 	if (entry->qpacket) {
+ 		/* TCP packet will auto retrans, 2+ ICMP will be lost until ARP reply seen*/
+-		printf("eth: DROPPING packet to %s, one already queued awaiting ARP reply\n",
+-			in_ntoa(ip_addr));
+-		arp_request(ip_addr);		/* resend ARP request*/
++		/*
++		 * SX-ELKS: ask again and say so at most once a second. Before,
++		 * every dropped packet printed a line and sent a request, which
++		 * filled the console and flooded the network with broadcasts.
++		 */
++		if (ip_addr != arp_last_ip || TIME_GEQ(Now, arp_last_time + 16)) {
++			printf("eth: DROPPING packet to %s, one already queued awaiting ARP reply\n",
++				in_ntoa(ip_addr));
++			arp_request(ip_addr);		/* resend ARP request*/
++		}
+ 		return;
+ 	}
+ 
