@@ -104,6 +104,7 @@ static int win_w = WIN_W0, win_h = WIN_H0;
 
 static GR_WINDOW_ID win, menu, dlg;
 static GR_GC_ID gc, gcb;
+#include "sxfield.h"
 static int font_h = 13;
 
 /* the file clipboard: a path, and whether it was cut */
@@ -927,7 +928,8 @@ static int dlg_kind, dlg_do;
 static char dlg_title[32];
 static char dlg_text[4][64];		/* lines of text */
 static char dlg_in[PATHLEN];		/* the name (or path) typed */
-static int dlg_fresh;			/* not typed in yet: a key replaces it */
+static struct field dlg_f;		/* the text box editing dlg_in */
+static int dlg_fy;			/* where the text box is */
 static int dlg_w, dlg_h;
 static char dlg_target[PATHLEN];	/* what Rename/Delete work on */
 
@@ -964,20 +966,9 @@ static void dlg_draw(void)
 		}
 	}
 	if (dlg_kind == D_INPUT) {
+		dlg_fy = y;
 		sunken(dlg, 12, y, dlg_w - 24, 22);
-		fill(dlg, C_WHITE, 14, y + 2, dlg_w - 28, 18);
-		const char *s = dlg_in;
-
-		/* too long for the box: show the end */
-		while (s[0] && s[1] && text_width(s) > dlg_w - 36)
-			s++;
-		if (dlg_fresh && *s) {		/* shown selected */
-			fill(dlg, C_NAVY, 16, y + 3, text_width(s) + 2, 16);
-			text(dlg, C_WHITE, 17, y + 2 + (18 - font_h) / 2, s);
-		} else {
-			text(dlg, C_BLACK, 17, y + 2 + (18 - font_h) / 2, s);
-			vline(dlg, C_BLACK, 17 + text_width(s) + 1, y + 4, y + 17);
-		}
+		field_draw(&dlg_f, dlg, 14, y + 2, dlg_w - 28, 18, 1);
 	}
 	for (k = 0; k < dlg_buttons(); k++) {
 		int x = dlg_btn_x(k);
@@ -998,7 +989,8 @@ static void dlg_open(int kind, int what, const char *title)
 		GrDestroyWindow(dlg);
 	dlg_kind = kind;
 	dlg_do = what;
-	dlg_fresh = kind == D_INPUT;
+	if (kind == D_INPUT)
+		field_init(&dlg_f, dlg_in, what == DO_GOTO ? PATHLEN - 1 : NAMELEN - 1, 1);
 	strncpy(dlg_title, title, sizeof(dlg_title) - 1);
 	for (i = 0; i < 4; i++)
 		if (dlg_text[i][0])
@@ -1036,8 +1028,6 @@ static void dlg_done(int yes);
 
 static void dlg_key(int ch)
 {
-	int n = strlen(dlg_in), max;
-
 	if (ch == MWKEY_ENTER || ch == '\r' || ch == '\n') {
 		dlg_done(1);
 		return;
@@ -1056,34 +1046,18 @@ static void dlg_key(int ch)
 	}
 	if (dlg_kind != D_INPUT)
 		return;
-	max = dlg_do == DO_GOTO ? PATHLEN - 1 : NAMELEN - 1;
-	if (dlg_fresh) {
-		/* the first key replaces the name; arrows keep it */
-		dlg_fresh = 0;
-		if (ch == MWKEY_RIGHT || ch == MWKEY_END || ch == MWKEY_LEFT || ch == MWKEY_HOME) {
-			dlg_draw();
-			return;
-		}
-		if (ch == MWKEY_BACKSPACE || ch == 127 || (ch >= ' ' && ch < 127)) {
-			dlg_in[0] = '\0';
-			n = 0;
-			if (ch == MWKEY_BACKSPACE || ch == 127) {
-				dlg_draw();
-				return;
-			}
-		}
+	if (field_key(&dlg_f, ch, dlg_do == DO_GOTO ? NULL : "/"))
+		field_draw(&dlg_f, dlg, 14, dlg_fy + 2, dlg_w - 28, 18, 1);
+}
+
+/* a click in the text box puts the cursor there */
+static void dlg_press(int x, int y)
+{
+	if (dlg_kind == D_INPUT && x >= 14 && x < dlg_w - 14 &&
+	    y >= dlg_fy && y < dlg_fy + 22) {
+		field_click(&dlg_f, x - 14);
+		field_draw(&dlg_f, dlg, 14, dlg_fy + 2, dlg_w - 28, 18, 1);
 	}
-	if ((ch == MWKEY_BACKSPACE || ch == 127) && n > 0)
-		dlg_in[n - 1] = '\0';
-	else if (ch > ' ' && ch < 127 && (ch != '/' || dlg_do == DO_GOTO) && n < max) {
-		dlg_in[n] = ch;
-		dlg_in[n + 1] = '\0';
-	} else if (ch == ' ' && n > 0 && n < max) {
-		dlg_in[n] = ch;
-		dlg_in[n + 1] = '\0';
-	} else
-		return;
-	dlg_draw();
 }
 
 static void dlg_button(int x, int y)
@@ -1460,6 +1434,15 @@ static void dlg_done(int yes)
 	dlg_close();
 	if (!yes || kind == D_MSG || kind == D_PROPS)
 		return;
+	if (kind == D_INPUT) {		/* no spaces around the name */
+		int n = strlen(dlg_in), k = 0;
+
+		while (n > 0 && dlg_in[n - 1] == ' ')
+			dlg_in[--n] = '\0';
+		while (dlg_in[k] == ' ')
+			k++;
+		memmove(dlg_in, dlg_in + k, n - k + 1);
+	}
 	op_err[0] = '\0';
 	switch (what) {
 	case DO_DELETE:
@@ -2124,8 +2107,11 @@ int main(int argc, char **argv)
 				dlg_draw();
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN:
-			if (dlg)
-				break;			/* buttons work on release */
+			if (dlg) {			/* buttons work on release */
+				if (ev.button.wid == dlg)
+					dlg_press(ev.button.x, ev.button.y);
+				break;
+			}
 			if (menu && ev.button.wid == menu)
 				break;			/* chosen on release */
 			button_down(&ev.button);

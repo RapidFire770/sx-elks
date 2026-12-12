@@ -217,6 +217,33 @@ file):
   `about=...`), `bin/` and maybe `lib/`. Every name must be 8.3 and lower
   case, because FAT on ELKS only makes short names.
 
+### Software store
+
+The Store (desktop icon, or Start > Programs > Store) installs, updates and
+removes programs from a folder of packages on another computer on your
+network. It lists each program with its version and size and says which ones
+are installed or have an update; Install / Update / Remove use `sxpkg`.
+
+On the PC (needs Python 3):
+
+```sh
+curl -LO https://github.com/RapidFire770/sx-elks/releases/download/nightly/sx-elks-store.tar.gz
+tar xzf sx-elks-store.tar.gz        # sample packages in ./store
+python3 tools/store-server.py store # serves it on port 8386, prints the address
+```
+
+On the laptop, open the Store, press Server... and type the PC's address
+(for example `192.168.1.20`; `:8386` is added). It is kept in
+`/etc/sxstore.conf`.
+
+- Put your own packages in the folder: `.tar` files from `tools/mkpkg.sh`,
+  or package folders (with `app.txt`, `bin/`, `lib/`), which the server
+  packs when the list is asked for. Raise `version=` to offer an update.
+- The list is `http://PC:8386/index.txt`, one line per package:
+  `id|version|name|KB|file|about`.
+- A package can't replace a program in `/data/bin` that another package
+  installed.
+
 ## Network and remote access
 
 The Book386 has an RTL8019AS (NE2000) on its RJ45 port. ELKS drives it as

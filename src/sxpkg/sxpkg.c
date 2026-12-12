@@ -392,6 +392,10 @@ static int install(const char *file, int yes)
 			die("bin/ can't have folders, and lib/ paths are 21 characters"
 			    " at most:", name);
 		total += size;
+		if (!strncmp(name, "bin/", 4) && count < MAXFILES)
+			strcpy(files[count], name);	/* checked below */
+		else if (count < MAXFILES)
+			files[count][0] = '\0';
 		count++;
 		if (body(fd, size, -1) < 0)
 			die("the package is cut short:", file);
@@ -413,6 +417,20 @@ static int install(const char *file, int yes)
 	updating = read_app(id) == 0;
 	if (updating)
 		value(info, "version", old, sizeof(old));
+	/* a program in /data/bin that another package (or someone) put there */
+	{
+		char want[40];
+		int i;
+
+		for (i = 0; i < count && i < MAXFILES; i++) {
+			if (!files[i][0])
+				continue;
+			snprintf(path, sizeof(path), DATA "/%s", files[i]);
+			snprintf(want, sizeof(want), "file=%s\n", files[i]);
+			if (access(path, F_OK) == 0 && !(updating && strstr(info, want)))
+				die("this would replace a program that is already there:", path);
+		}
+	}
 	/* read_app replaced info; read app.txt again below */
 
 	printf("%s %s%s%s: %d file%s, %ld KB, into /data\n", updating ? "Update" : "Install",
