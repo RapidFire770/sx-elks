@@ -97,6 +97,7 @@ struct mitem {
 };
 
 static const struct mitem programs_menu[] = {
+	{ "Files",        ic_files16,    A_RUN,   0, "sxfiles" },
 	{ "Terminal",     ic_terminal16, A_RUN,   0, "nxterm" },
 	{ "Text Editor",  ic_editor16,   A_RUN,   0, "nxedit" },
 	{ "Calculator",   ic_calc16,     A_RUN,   0, "nxcalc" },
@@ -170,6 +171,7 @@ struct dicon {
 
 static const struct dicon desk_icons[] = {
 	{ "Terminal",     ic_terminal32, A_RUN,   "nxterm" },
+	{ "Files",        ic_files32,    A_RUN,   "sxfiles" },
 	{ "Text Editor",  ic_editor32,   A_RUN,   "nxedit" },
 	{ "Calculator",   ic_calc32,     A_RUN,   "nxcalc" },
 	{ "Image Viewer", ic_image32,    A_IMAGE, NULL },
@@ -181,6 +183,8 @@ static const char help_text[] =
 	"SX-ELKS desktop\n"
 	"\n"
 	"Double-click a desktop icon to open it.\n"
+	"Files shows your folders; right-click a\n"
+	"file for Copy, Delete, Rename and more.\n"
 	"Start > Programs lists every program.\n"
 	"Start > Settings changes the wallpaper,\n"
 	"colours, Terminal look, mouse and time.\n"
@@ -783,6 +787,7 @@ static const struct {
 	const char *icon;
 } title_icons[] = {
 	{ "Terminal",    ic_terminal16 },
+	{ "Files",       ic_files16 },
 	{ "Text Editor", ic_editor16 },
 	{ "Calculator",  ic_calc16 },
 	{ "Clock",       ic_clock16 },
@@ -988,6 +993,25 @@ static void update_tasks(int force)
 {
 	GR_WINDOW_ID f = GrGetFocus();
 	int changed = scan_tasks();
+	int i;
+
+	/* the window in front may have changed its title (Files does) */
+	for (i = 0; i < ntasks; i++) {
+		GR_WM_PROPERTIES props;
+
+		if (tasks[i].client != f && tasks[i].cont != f)
+			continue;
+		GrGetWMProperties(tasks[i].client, &props);
+		if (props.title) {
+			if (strncmp(tasks[i].title, (char *)props.title, TASK_TITLE - 1)) {
+				strncpy(tasks[i].title, (char *)props.title, TASK_TITLE - 1);
+				tasks[i].fit_w = -1;
+				changed = 1;
+			}
+			free(props.title);
+		}
+		break;
+	}
 
 	if (changed || f != focus_win || force) {
 		/* a window clicked to the front may cover the taskbar */
