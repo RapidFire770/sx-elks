@@ -930,7 +930,7 @@ static const short spin_w[NSPINS] = { 104, 40, 60, 46, 46, 50, 330 };
 #define REP_SCROLL	NSPINS		/* rep_f: a scroll bar arrow held */
 
 /* the events the window gets; the mouse moves too while a list is open */
-#define EVMASK	(GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
+#define EVMASK	(GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_WHEEL | \
 	GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ)
 
 /* a number being typed into a field */
@@ -1916,6 +1916,14 @@ int main(int argc, char **argv)
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN:
 			GrSetFocus(win);
+			if (ev.button.changebuttons &
+			    (GR_BUTTON_SCROLLUP | GR_BUTTON_SCROLLDN)) {
+				/* the wheel scrolls an open drop-down list */
+				if (drop_f >= 0)
+					drop_scroll_to(drop_top +
+						((ev.button.changebuttons & GR_BUTTON_SCROLLUP) ? -3 : 3));
+				break;
+			}
 			button_down(ev.button.x, ev.button.y);
 			break;
 		case GR_EVENT_TYPE_BUTTON_UP:
