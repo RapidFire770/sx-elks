@@ -1,0 +1,47 @@
+SX-ELKS: a click anywhere in a window brings it to the front
+
+- srvevent.c: on a mouse button press, the top-level window under the
+  pointer (a window manager frame; not the desktop, taskbar or menus,
+  which are undecorated) is raised and, unless the focus is already in
+  it, given the keyboard focus. Before, only a click on the title bar or
+  border raised a window. A click inside it made it active when the
+  program asked for the focus (Settings, Terminal, Editor), so its title
+  bar turned blue while it stayed behind the window in front.
+
+diff --git a/src/nanox/srvevent.c b/src/nanox/srvevent.c
+index 59be14d..e647743 100644
+--- a/src/nanox/srvevent.c
++++ b/src/nanox/srvevent.c
+@@ -300,6 +300,32 @@ void GsDeliverButtonEvent(GR_EVENT_TYPE type, int buttons, int changebuttons,
+ 	wp = mousewp;
+ 	subwid = wp->id;
+ 
++	/*
++	 * SX-ELKS: a click anywhere in a window brings it to the front, as
++	 * in Windows. Before, only a click on the title bar raised it; a click
++	 * inside made it active only if the program asked for the focus, and
++	 * left it behind the window in front.
++	 */
++	if (type == GR_EVENT_TYPE_BUTTON_DOWN && grabbuttonwp == NULL &&
++	    (changebuttons & ~(GR_BUTTON_SCROLLUP|GR_BUTTON_SCROLLDN))) {
++		GR_WINDOW *top = wp;
++
++		while (top != rootwp && top->parent != rootwp)
++			top = top->parent;
++		if (top != rootwp &&
++		    !(top->props & (GR_WM_PROPS_NODECORATE|GR_WM_PROPS_NORAISE))) {
++			GR_WINDOW *f = focuswp;
++
++			GrRaiseWindow(top->id);	/* nothing if already on top */
++			/* and make it active, unless it already is (the program may
++			 * have given the focus to one of its own windows) */
++			while (f && f != rootwp && f != top)
++				f = f->parent;
++			if (f != top && top->children)
++				GrSetFocus(top->children->id);
++		}
++	}
++
+ 	if (grabbuttonwp) {
+ #if 0
+ 		while ((wp != rootwp) && (wp != grabbuttonwp))
