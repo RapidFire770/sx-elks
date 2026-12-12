@@ -1,0 +1,40 @@
+SX-ELKS: an ARP request from a host makes its address usable (router unreachable)
+
+- ktcp arp.c: when an ARP request arrives, its sender's MAC address
+  already updated a cache entry that was waiting for a reply, but the
+  entry stayed "not yet valid" and its queued packet stayed queued. Only
+  an ARP reply made it usable. On the Book386's network the gateway (an
+  OPNsense router) never answered the laptop's ARP requests, though it
+  sent its own: the laptop learned its address and still couldn't send
+  to it, so nothing past the local network worked (internet time, DNS;
+  "eth: DROPPING packet to 192.168.100.1, one already queued awaiting
+  ARP reply" at boot). Now such a request marks the entry valid and
+  sends the waiting packet, as RFC 826 merging intends.
+
+diff --git a/elkscmd/ktcp/arp.c b/elkscmd/ktcp/arp.c
+index 3d913ff7..a9abf5a7 100644
+--- a/elkscmd/ktcp/arp.c
++++ b/elkscmd/ktcp/arp.c
+@@ -221,6 +221,22 @@ void arp_recvpacket(unsigned char *packet, int size)
+ 	case ARP_REQUEST:
+ 		debug_arp("arp: incoming REQUEST\n");
+ 		entry = arp_cache_get(arp->ip_src, arp->eth_src, ARP_UPDATE); /* possible cache update */
++		/*
++		 * SX-ELKS: a request carries its sender's MAC address, so an entry
++		 * still waiting for a reply is now known: use it, and send the
++		 * packet that waited. Before, only a reply did that, so a router
++		 * that asks about the network but doesn't answer our requests
++		 * (seen with an OPNsense gateway) could never be reached.
++		 */
++		if (entry && !entry->valid) {
++			entry->valid = 1;
++			if (entry->qpacket) {
++				debug_arp("arp: sending queued packet\n");
++				eth_sendpacket(entry->qpacket, entry->len, entry->eth_addr);
++				free(entry->qpacket - sizeof(struct ip_ll));
++				entry->qpacket = NULL;
++			}
++		}
+ 		if (arp->ip_dest == local_ip) {
+ 			if (!entry)
+ 				arp_cache_add(arp->ip_src, arp->eth_src);
