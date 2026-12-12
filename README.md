@@ -184,6 +184,10 @@ desktop, `nxdsktop`, is still on the card.
 - The PS/2 mouse driver waits long enough for a real keyboard controller
   (it was only tested on emulators upstream). `dmesg | grep psaux` shows
   whether the mouse answered.
+- A PS/2 wheel mouse's wheel scrolls Files, the Store, the Text Editor and
+  Settings' drop-down lists (`dmesg` shows "PS/2 mouse enabled, wheel").
+  Programs get it only if they select `GR_EVENT_MASK_WHEEL`, so the older
+  ones don't take the wheel for a click.
 
 ## Programs
 
