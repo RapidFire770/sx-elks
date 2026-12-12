@@ -74,13 +74,20 @@ if [ "${1:-}" != image ]; then
     mkdir -p "$elks/extapps"
     fetch "$MWIN_REPO" "$MWIN_COMMIT" "$elks/extapps/microwindows"
 
-    # our patches, applied in name order
-    for p in "$top"/patches/elks/*.patch; do
-        [ -e "$p" ] && git -C "$elks" apply "$p"
-    done
-    for p in "$top"/patches/microwindows/*.patch; do
-        [ -e "$p" ] && git -C "$elks/extapps/microwindows" apply "$p"
-    done
+    # our patches, applied in name order. checkout --force restores the
+    # files a patch changed, but files a patch adds stay from the last
+    # run (e.g. "build.sh toolchain" before the build), so remove those.
+    apply_patches() {  # apply_patches <tree> <patch>...
+        t=$1; shift
+        for p in "$@"; do
+            [ -e "$p" ] || continue
+            git -C "$t" apply --summary "$p" | sed -n 's/^ create mode [0-7]* //p' |
+                while read -r f; do rm -f "$t/$f"; done
+            git -C "$t" apply "$p"
+        done
+    }
+    apply_patches "$elks" "$top"/patches/elks/*.patch
+    apply_patches "$elks/extapps/microwindows" "$top"/patches/microwindows/*.patch
 
     if [ ! -x "$elks/cross/bin/ia16-elf-gcc" ]; then
         mkdir -p "$elks/cross"

@@ -211,6 +211,15 @@ desktop, `nxdsktop`, is still on the card.
 
 - `fputest`: checks whether a 287/387 coprocessor is present and gives
   correct results. Run `fputest` from the shell; it prints PASS or FAIL.
+- The kernel shares a 287/387 between programs (`patches/elks/0016`): it
+  keeps each program's coprocessor state and swaps it in when that
+  program next uses the coprocessor, so several can use it at once. At
+  boot `dmesg` shows "Math coprocessor found, shared between programs".
+- Fractal (`sxfract`, Start > Programs): draws the Mandelbrot set and
+  shows how long it took. The 387 and Software buttons draw it again
+  with the coprocessor or with the compiler's software floating point,
+  to compare them. Click to zoom in, right-click to zoom out; a click
+  while it draws stops it.
 
 - `nicinfo`: finds the RTL8019AS network chip and prints its I/O port, IRQ
   and MAC address, plus the `ne0=` line for `/bootopts`. Warns if the IRQ
@@ -249,10 +258,23 @@ are installed or have an update; Install / Update / Remove use `sxpkg`.
 On the PC (needs Python 3):
 
 ```sh
-curl -LO https://github.com/RapidFire770/sx-elks/releases/download/nightly/sx-elks-store.tar.gz
-tar xzf sx-elks-store.tar.gz        # sample packages in ./store
-python3 tools/store-server.py store # serves it on port 8386, prints the address
+python3 tools/store-server.py store --github   # port 8386, prints the address
 ```
+
+`--github` downloads the latest nightly packages from GitHub into `./store`
+at start, and again when the Store asks for the list (at most every 10
+minutes); your own packages in the folder are kept. Without it the server
+just serves the folder (the same packages are in the nightly release's
+`sx-elks-store.tar.gz`).
+
+**System Update.** The packages include `sxsys.tar`, shown in the Store as
+System Update with the build's version (`YYMMDD.HHMM` of the commit). It
+replaces the desktop programs and apps on the card (`/bin`: sxdesk, Files,
+Store, Settings, sxpkg, Nano-X and the nx programs, `/lib/sxdesk`
+wallpapers) with the ones from that build; restart afterwards. The kernel,
+`/bootopts` and your settings in `/etc` are left as they are, so changes to
+the kernel or the boot setup still need the card written again. The card's
+own version is in `/etc/sxsys.ver`. A System Update can't be removed.
 
 On the laptop, open the Store, press Server... and type the PC's address
 (for example `192.168.1.20`; `:8386` is added). It is kept in

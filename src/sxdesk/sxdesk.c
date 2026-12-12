@@ -107,6 +107,7 @@ static const struct mitem programs_menu[] = {
 	{ "Clock",        ic_clock16,    A_RUN,   0, "nxclock" },
 	{ "Image Viewer", ic_image16,    A_IMAGE, 0, NULL },
 	{ "World Map",    ic_world16,    A_RUN,   0, "nxworld" },
+	{ "Fractal",      ic_fract16,    A_RUN,   0, "sxfract" },
 	{ NULL,           NULL,          A_SEP,   0, NULL },
 	{ "Minesweeper",  ic_mine16,     A_RUN,   0, "nxmine" },
 	{ "Tetris",       ic_tetris16,   A_RUN,   0, "nxtetris" },
@@ -179,7 +180,7 @@ static struct app apps[MAXAPPS];
 static struct mitem progs[NPROGS + 1 + MAXAPPS];
 
 /* desktop right-click > Add Icon: the programs that have no icon yet */
-#define NKNOWN		11
+#define NKNOWN		12
 static struct mitem add_menu[NKNOWN + MAXAPPS];
 
 static struct {
@@ -217,6 +218,7 @@ static const struct dicon known_icons[NKNOWN] = {
 	{ "Clock",        ic_clock32,    ic_clock16,    A_RUN,   "nxclock" },
 	{ "World Map",    ic_world32,    ic_world16,    A_RUN,   "nxworld" },
 	{ "Tetris",       ic_tetris32,   ic_tetris16,   A_RUN,   "nxtetris" },
+	{ "Fractal",      ic_fract32,    ic_fract16,    A_RUN,   "sxfract" },
 };
 #define NDEFAULT	8
 #define ICONS_FILE	"/etc/sxdesk.icons"	/* see sxconf.h */
@@ -849,6 +851,7 @@ static const struct {
 	{ "Minesweeper", ic_mine16 },
 	{ "Tetris",      ic_tetris16 },
 	{ "World",       ic_world16 },
+	{ "Fractal",     ic_fract16 },
 	{ "Run",         ic_run16 },
 };
 

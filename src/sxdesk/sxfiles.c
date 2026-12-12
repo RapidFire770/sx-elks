@@ -106,6 +106,7 @@ static int win_w = WIN_W0, win_h = WIN_H0;
 static GR_WINDOW_ID win, menu, dlg;
 static GR_GC_ID gc, gcb;
 #include "sxfield.h"
+#include "sxpaint.h"
 static int font_h = 13;
 
 /* the file clipboard: a path, and whether it was cut */
@@ -520,16 +521,12 @@ static void draw_scrollbar(int p)
 	raised(win, x, ty, SB_W, th);
 }
 
-static void draw_pane(int p)
+/* head: column names, or the folder when there are two panes */
+static void draw_head(int p)
 {
 	struct pane *pp = &panes[p];
-	int rows = list_rows();
-	int y = LIST_Y;
-	int i, w = pp->w;
-	int lh = HEAD_H + 4 + rows * ROW_H;
+	int y = LIST_Y, w = pp->w;
 
-	sunken(win, pp->x, y, w, lh);
-	/* head: column names, or the folder when there are two panes */
 	if (two) {
 		fill(win, p == act ? C_NAVY : C_DKGRAY, pp->x + 2, y + 2, w - 4, HEAD_H);
 		text_fit(win, C_WHITE, pp->x + 6, y + 2 + (HEAD_H - font_h) / 2, pp->path, w - 12);
@@ -541,8 +538,24 @@ static void draw_pane(int p)
 		text(win, C_BLACK, pp->x + w - 2 - SB_W - text_width("Size") - 6,
 		     y + 2 + (HEAD_H - font_h) / 2, "Size");
 	}
+}
+
+static void draw_pane(int p)
+{
+	struct pane *pp = &panes[p];
+	int rows = list_rows();
+	int y = LIST_Y;
+	int i, w = pp->w;
+	int lh = HEAD_H + 4 + rows * ROW_H;
+
+	if (!in_paint(pp->x, y, w, lh))
+		return;
+	sunken(win, pp->x, y, w, lh);
+	if (in_paint(pp->x, y, w, HEAD_H + 2))
+		draw_head(p);
 	for (i = pp->top; i < pp->top + rows; i++)
-		draw_row(p, i);
+		if (in_paint(pp->x, y + HEAD_H + 2 + (i - pp->top) * ROW_H, w, ROW_H))
+			draw_row(p, i);
 	draw_scrollbar(p);
 }
 
@@ -659,16 +672,20 @@ static void draw_all(void)
 {
 	int p;
 
-	draw_mbar();
-	draw_tool();
-	draw_tabs();
+	if (in_paint(0, 0, win_w, MBAR_H))
+		draw_mbar();
+	if (in_paint(0, TOOL_Y, win_w, TOOL_H))
+		draw_tool();
+	if (in_paint(0, TAB_Y, win_w, TAB_H))
+		draw_tabs();
 	if (two)
 		fill(win, C_FACE, panes[0].x + panes[0].w, LIST_Y, 4, win_h - LIST_Y - STAT_H);
 	for (p = 0; p < npanes(); p++)
 		draw_pane(p);
 	fill(win, C_FACE, 0, LIST_Y + HEAD_H + 4 + list_rows() * ROW_H, win_w,
 	     win_h - STAT_H - (LIST_Y + HEAD_H + 4 + list_rows() * ROW_H));
-	draw_status();
+	if (in_paint(0, win_h - STAT_H, win_w, STAT_H))
+		draw_status();
 }
 
 static void set_title(void)
@@ -814,8 +831,10 @@ static void set_active(int p)
 	if (p == act || p >= npanes())
 		return;
 	act = p;
-	draw_pane(old);
-	draw_pane(act);
+	draw_head(old);		/* the active pane's head and selection are navy */
+	draw_head(act);
+	draw_row(old, panes[old].sel);
+	draw_row(act, panes[act].sel);
 	draw_tool();
 	draw_tabs();
 	draw_status();
@@ -2484,6 +2503,8 @@ int main(int argc, char **argv)
 	for (;;) {
 		if (rep_pane >= 0)	/* a scroll arrow held: wait, then repeat */
 			GrGetNextEventTimeout(&ev, rep_count ? 50L : 350L);
+		else if (ex_on)		/* exposures: paint once they have all come */
+			GrGetNextEventTimeout(&ev, EXPOSE_WAIT);
 		else
 			GrGetNextEvent(&ev);
 		switch (ev.type) {
@@ -2492,10 +2513,11 @@ int main(int argc, char **argv)
 				rep_count++;
 				scroll(rep_pane, rep_by);
 			}
+			expose_paint(draw_all);
 			break;
 		case GR_EVENT_TYPE_EXPOSURE:
 			if (ev.exposure.wid == win)
-				draw_all();
+				expose_add(&ev.exposure);
 			else if (menu && ev.exposure.wid == menu)
 				m_draw();
 			else if (dlg && ev.exposure.wid == dlg)

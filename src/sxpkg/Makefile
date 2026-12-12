@@ -8,7 +8,7 @@ CFLAGS += -DELKS=1
 all: sxpkg
 
 sxpkg: sxpkg.o
-	$(LD) $(LDFLAGS) -maout-heap=4096 -maout-stack=2048 -o $@ $^ $(LDLIBS)
+	$(LD) $(LDFLAGS) -maout-heap=4096 -maout-stack=3072 -o $@ $^ $(LDLIBS)
 
 install: sxpkg
 	cp sxpkg $(ELKS)/elkscmd/rootfs_template/bin/
