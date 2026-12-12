@@ -16,7 +16,9 @@ way Linux did on the 386:
   heap. The area is freed when the task exits or execs. Programs that
   never use the 387 cost nothing. Without a coprocessor nothing changes.
 - irq.c/irq.h: INT 7 goes to fpu_trap (index IDX_FPU 20) when one was
-  found. sched.c calls fpu_switch() before each task switch; exit.c and
+  found. This is done last in irq_init(): printk enables interrupts, and
+  in protected mode a timer interrupt before the PIC is moved off the CPU
+  exception vectors panics ("unhandled PM fault ... EXC 0008"). sched.c calls fpu_switch() before each task switch; exit.c and
   exec.c call fpu_release().
 - The Fractal program (src/sxdesk/sxfract.c) uses it.
 
@@ -194,24 +196,26 @@ index 0000000..21ab53e
 +    }
 +}
 diff --git a/elks/arch/i86/kernel/irq.c b/elks/arch/i86/kernel/irq.c
-index 1e29540..afc84cd 100644
+index 1e29540..02ac301 100644
 --- a/elks/arch/i86/kernel/irq.c
 +++ b/elks/arch/i86/kernel/irq.c
-@@ -140,6 +140,14 @@ void INITPROC irq_init(void)
-     int_handler_add(IDX_NMI, 0x02, _irqit);
- #endif
+@@ -170,4 +170,16 @@ void INITPROC irq_init(void)
  
+     enable_timer_tick();        /* reprogram timer for 100 HZ */
+ #endif
++
 +#ifdef CONFIG_ARCH_IBMPC
-+    /* SX-ELKS: a 287/387, shared between programs (fpu.c) */
++    /*
++     * SX-ELKS: a 287/387, shared between programs (fpu.c). Last, as its
++     * printk enables interrupts (dmesg_addch): in protected mode a timer
++     * interrupt before the PIC is moved off the CPU exceptions panics.
++     */
 +    if (fpu_init()) {
 +        irq_action[IDX_FPU] = fpu_trap;         /* INT 7 coprocessor not available */
 +        int_handler_add(IDX_FPU, 0x07, _irqit);
 +    }
 +#endif
-+
- #if defined(CONFIG_ARCH_NECV25)
-     irq_action[IDX_NECV25_IBRK] = ibrk_handler;     /* INT 0x13 IO Break  */
-     int_handler_add(IDX_NECV25_IBRK, 0x13, _irqit);
+ }
 diff --git a/elks/fs/exec.c b/elks/fs/exec.c
 index 75df184..bb18df0 100644
 --- a/elks/fs/exec.c
