@@ -2,16 +2,17 @@
 # Book386 shutdown/reboot/poweroff wrapper.
 # Closes the Nano-X desktop first, so the screen goes back to text mode
 # (you see "System halted") and no stale /tmp/nxsock is left on the card.
-# The original ELKS program is /lib/shutdown.bin.
+# The original ELKS program is /lib/shutdown.bin (patched by
+# patches/elks/0017 to stop all other programs before it unmounts).
 trap '' 1 2 15
 case "$0" in
 *reboot) how=-r ;;
 *poweroff) how=-p ;;
 *) how=-s ;;
 esac
-ps | while read line; do
-	case "$line" in
-	*nano-x*) set -- $line; kill $1 ;;
+ps | while read pid rest; do
+	case "$rest" in
+	*nano-x*) kill $pid ;;
 	esac
 done
 sleep 2
