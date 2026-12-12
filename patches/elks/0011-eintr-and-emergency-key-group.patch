@@ -1,0 +1,116 @@
+SX-ELKS: interrupted calls return EINTR; emergency key finds the desktop
+
+- irqtab.S: a system call cut short by a signal returned ERESTARTSYS
+  (512), which only the kernel should see: ELKS never restarts calls.
+  Programs check for EINTR, so a Nano-X client that got a signal while
+  it waited on the server (sxdesk when a program it started ended, such
+  as nettime at start-up, or Settings' "read your settings again"
+  signal) took 512 as a broken connection: it exited, or lost its place
+  in the server's replies ("Wrong packet type"). That threw the desktop
+  back to the command line. Such calls now return EINTR.
+- mouse-ps2.c, signal.c: remember the process group that opened the PS/2
+  mouse (Nano-X's). kbd-scancode.c: the emergency key (Ctrl+Alt+
+  Backspace) stops that group as well as the console's. Started by hand
+  with "sxdesk", the desktop is in a session of its own, so the
+  console's group was only the shell and the key did nothing.
+
+diff --git a/elks/arch/i86/drivers/char/kbd-scancode.c b/elks/arch/i86/drivers/char/kbd-scancode.c
+index d12dd8fc..88cdc25d 100644
+--- a/elks/arch/i86/drivers/char/kbd-scancode.c
++++ b/elks/arch/i86/drivers/char/kbd-scancode.c
+@@ -203,6 +203,8 @@ static void emergency_key(void)
+     static int presses;
+     struct task_struct *p;
+     pid_t pg = ttys[0].pgrp;
++    pid_t mg = mouse_pgrp;
++    int sig;
+ 
+     printk("\nEmergency key: pid ppid st pgrp wait\n");
+     for_each_task(p) {
+@@ -210,8 +212,16 @@ static void emergency_key(void)
+             printk("%d %d %d %d %x\n", p->pid, p->ppid, p->state, p->pgrp,
+                 (unsigned int)p->waitpt);
+     }
+-    if (pg > 1)
+-        kill_pg(pg, ++presses > 1 ? SIGKILL : SIGTERM, 1);
++    /*
++     * The desktop is the console's process group when it starts at login.
++     * Started by hand from a shell, sxdesk is in a new session of its own:
++     * then it is the group that opened the PS/2 mouse (Nano-X's).
++     */
++    sig = ++presses > 1 ? SIGKILL : SIGTERM;
++    if (mg > 1)
++        kill_pg(mg, sig, 1);
++    if (pg > 1 && pg != mg)
++        kill_pg(pg, sig, 1);
+ }
+ 
+ static void keyboard_irq(int irq, struct pt_regs *regs)
+diff --git a/elks/arch/i86/drivers/char/mouse-ps2.c b/elks/arch/i86/drivers/char/mouse-ps2.c
+index 41866ee3..64ab8e8d 100644
+--- a/elks/arch/i86/drivers/char/mouse-ps2.c
++++ b/elks/arch/i86/drivers/char/mouse-ps2.c
+@@ -219,6 +219,7 @@ static int ps2_open(struct tty *tty)
+     }
+ 
+     tty->usecount = 1;
++    mouse_pgrp = current->pgrp;     /* SX-ELKS: for the emergency key */
+     pkt_pos = 0;
+     /* raw bytes: the default tty modes (ICANON, ICRNL) would eat 0x08/0x7F
+      * as erase characters and turn 0x0D into 0x0A, corrupting packets */
+@@ -232,6 +233,7 @@ static int ps2_open(struct tty *tty)
+ static void ps2_release(struct tty *tty)
+ {
+     if (--tty->usecount == 0) {
++        mouse_pgrp = 0;
+         ps2_mouse_disable();
+         free_irq(IRQ_MOUSE);
+         tty_freeq(tty);
+diff --git a/elks/arch/i86/kernel/irqtab.S b/elks/arch/i86/kernel/irqtab.S
+index 838ec908..0552e060 100644
+--- a/elks/arch/i86/kernel/irqtab.S
++++ b/elks/arch/i86/kernel/irqtab.S
+@@ -172,6 +172,16 @@ save_regs:
+ 
+         pop     %ax             // get syscall function code in AX
+         call    syscall
++        // SX-ELKS: system calls are never restarted, so a call cut short
++        // by a signal must return EINTR (which programs retry), not the
++        // kernel-only ERESTARTSYS (512). A Nano-X client that got 512
++        // while waiting on the server gave up and exited, which threw
++        // the desktop back to the command line when a program it had
++        // started ended.
++        cmp     $-512,%ax       // -ERESTARTSYS?
++        jne     2f
++        mov     $-4,%ax         // -EINTR
++2:
+         push    %ax             // syscall return value in ax
+ 
+ //#ifdef CONFIG_TRACE
+diff --git a/elks/include/linuxmt/kernel.h b/elks/include/linuxmt/kernel.h
+index 55bd06eb..8f74f538 100644
+--- a/elks/include/linuxmt/kernel.h
++++ b/elks/include/linuxmt/kernel.h
+@@ -45,6 +45,7 @@ extern unsigned int heapsize;
+ extern void do_exit(int) noreturn;
+ 
+ extern int kill_pg(pid_t,sig_t,int);
++extern pid_t mouse_pgrp;
+ extern int kill_sl(void);
+ 
+ extern void halt(void) noreturn;
+diff --git a/elks/kernel/signal.c b/elks/kernel/signal.c
+index 706bc11a..73fac8ca 100644
+--- a/elks/kernel/signal.c
++++ b/elks/kernel/signal.c
+@@ -59,6 +59,10 @@ int send_sig(sig_t sig, register struct task_struct *p, int priv)
+     return 0;
+ }
+ 
++/* SX-ELKS: process group of the program using the PS/2 mouse (the
++ * desktop's Nano-X), for the emergency key in kbd-scancode.c */
++pid_t mouse_pgrp;
++
+ int kill_pg(pid_t pgrp, sig_t sig, int priv)
+ {
+     register struct task_struct *p;

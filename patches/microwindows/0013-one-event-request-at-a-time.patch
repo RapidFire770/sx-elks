@@ -1,0 +1,69 @@
+SX-ELKS: a client asks for one event at a time (desktop freeze)
+
+- client.c: GrPrepareSelect() sent a GetNextEvent request on every call,
+  even with one still unanswered. A program that waited for events with
+  a short timeout (sxdesk, Settings, World Map, Terminal) while the
+  server was busy could be owed several events, and the server then
+  wrote them all at once. ELKS socket buffers hold 128 bytes: the server
+  blocked writing events to the client while the client blocked writing
+  drawing requests to the server, and the whole desktop froze (mouse,
+  keyboard, clock; Ctrl+A did nothing). The client now counts the events
+  it is owed and asks again only when none is.
+
+diff --git a/src/nanox/client.c b/src/nanox/client.c
+index b8f3e03..b88df0a 100644
+--- a/src/nanox/client.c
++++ b/src/nanox/client.c
+@@ -85,6 +85,20 @@ static fd_set regfdset;
+ 
+ static EVENT_LIST *	evlist;
+ 
++/*
++ * SX-ELKS: event packets the server still owes us (GetNextEvent and
++ * CheckNextEvent requests not answered yet). A GetNextEvent is only sent
++ * when none is owed. Before, every GrGetNextEventTimeout() that timed out
++ * left its request behind and the next call sent another, so a client
++ * that polled with short timeouts while the server was busy (a 386SX
++ * drawing a big window) could be owed several events. The server then
++ * wrote them all while the client was busy sending drawing requests: ELKS
++ * socket buffers hold 128 bytes, so the server blocked writing to the
++ * client while the client blocked writing to the server, and the whole
++ * desktop froze (mouse, keyboard and clock).
++ */
++static int		nxEventsOwed;
++
+ /*
+  * The following is the user defined function for handling errors.
+  * If this is not set, then the default action is to close the connection
+@@ -234,6 +248,9 @@ CheckBlockType(short packettype)
+ 	GR_EVENT	event;
+ 
+ 	while (ReadBlock(&b,sizeof(b)) != -1) {
++		/* SX-ELKS: an event packet, asked for or not, settles one owed */
++		if (b == GrNumGetNextEvent && nxEventsOwed > 0)
++			nxEventsOwed--;
+ 		if (b == packettype)
+ 			return b;
+ 
+@@ -783,8 +800,11 @@ GrPrepareSelect(int *maxfd,void *rfdset)
+ 	ACCESS_PER_THREAD_DATA()
+ 
+ 	LOCK(&nxGlobalLock);
+-	AllocReq(GetNextEvent);
+-	GrFlush();
++	if (nxEventsOwed <= 0) {	/* SX-ELKS: one at a time (see above) */
++		AllocReq(GetNextEvent);
++		GrFlush();
++		nxEventsOwed = 1;
++	}
+ 
+ 	FD_SET(nxSocket, rfds);
+ 	if(nxSocket > *maxfd)
+@@ -1174,6 +1194,7 @@ GrCheckNextEvent(GR_EVENT *ep)
+ 	}
+ 
+ 	AllocReq(CheckNextEvent);
++	nxEventsOwed++;			/* SX-ELKS: its answer is an event packet */
+ 	TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
+ 	CheckForClientData(ep);
+ 	CheckErrorEvent(ep);
