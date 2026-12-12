@@ -87,7 +87,7 @@
 
 enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_RUNBOX,
 	A_SETTINGS, A_CALENDAR, A_REFRESH, A_OPEN_ICON, A_TASK_RESTORE,
-	A_TASK_MIN, A_TASK_CLOSE, A_APP, A_APP_TERM };
+	A_TASK_MIN, A_TASK_CLOSE, A_APP, A_APP_TERM, A_TRASH };
 
 struct mitem {
 	const char *label;
@@ -196,6 +196,7 @@ static const struct dicon desk_icons[] = {
 	{ "Image Viewer", ic_image32,    A_IMAGE, NULL },
 	{ "Minesweeper",  ic_mine32,     A_RUN,   "nxmine" },
 	{ "Store",        ic_store32,    A_RUN,   "sxstore" },
+	{ "Trash",        ic_trash32,    A_TRASH, NULL },
 };
 #define NDICONS		NITEMS(desk_icons)
 
@@ -809,6 +810,7 @@ static const struct {
 } title_icons[] = {
 	{ "Terminal",    ic_terminal16 },
 	{ "Files",       ic_files16 },
+	{ "Files - Trash", ic_trash16 },	/* after Files: the last match wins */
 	{ "Store",       ic_store16 },
 	{ "Text Editor", ic_editor16 },
 	{ "Calculator",  ic_calc16 },
@@ -1304,6 +1306,9 @@ static void do_action(char act, const char *arg)
 	switch (act) {
 	case A_RUN:
 		run(arg, NULL);
+		break;
+	case A_TRASH:			/* Files, showing the Trash */
+		run("sxfiles", "Trash");
 		break;
 	case A_IMAGE:
 		open_image_viewer();

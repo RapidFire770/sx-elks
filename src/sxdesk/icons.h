@@ -661,6 +661,58 @@ static const char ic_store16[] =
 	".kyyyyyooyyyyyk."
 	".kkkkkkkkkkkkkk.";
 
+static const char ic_trash32[] =
+	"................................"
+	"................................"
+	".............kkkkkk............."
+	".............kddddk............."
+	".............kddddk............."
+	".....kkkkkkkkkkkkkkkkkkkkkk....."
+	".....kwwwwwwwwwwwwwwwwwwwwk....."
+	".....kllllllllllllllllllllk....."
+	".....kkkkkkkkkkkkkkkkkkkkkk....."
+	".......kkkkkkkkkkkkkkkkkk......."
+	".......kwlllllllllllllldk......."
+	".......kwlllllllllllllldk......."
+	".......kwllldlldlldlllldk......."
+	".......kwllldlldlldlllldk......."
+	".......kwllldlldlldlllldk......."
+	"........kwlldlldlldllldk........"
+	"........kwlldlldlldllldk........"
+	"........kwlldlldlldllldk........"
+	"........kwlldlldlldllldk........"
+	"........kwlldlldlldllldk........"
+	"........kwldllldllldlldk........"
+	"........kwldllldllldlldk........"
+	"........kwldllldllldlldk........"
+	"........kwldllldllldlldk........"
+	"........kwldllldllldlldk........"
+	".........kwdllldllldldk........."
+	".........kwdllldllldldk........."
+	".........kwdllldllldldk........."
+	".........kwlllllllllldk........."
+	".........kwlllllllllldk........."
+	".........kkkkkkkkkkkkkk........."
+	"................................";
+
+static const char ic_trash16[] =
+	"......kkkk......"
+	"......k..k......"
+	"..kkkkkkkkkkkk.."
+	"..kkkkkkkkkkkk.."
+	"...kkkkkkkkkk..."
+	"...kllllllllk..."
+	"...klldlldllk..."
+	"...klldlldllk..."
+	"...klldlldllk..."
+	"...klldlldllk..."
+	"....kldlldlk...."
+	"....kldlldlk...."
+	"....kldlldlk...."
+	"....kldlldlk...."
+	"....kllllllk...."
+	"....kkkkkkkk....";
+
 /* Start menu banner, 16 pixels wide, text reads bottom to top */
 #define BANNER_H 73
 static const unsigned short banner_bits[BANNER_H] = {

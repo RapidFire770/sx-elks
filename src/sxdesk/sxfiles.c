@@ -78,6 +78,7 @@ struct ent {
 	long size;
 	unsigned short mode;
 	unsigned char cut;		/* name too long, shown cut short */
+	unsigned short tref;		/* in the Trash: folder (bit 14) and number */
 };
 
 struct pane {
@@ -308,6 +309,8 @@ static int ent_cmp(const void *a, const void *b)
 	}
 }
 
+static void load_trash(int p);
+
 /* read the pane's folder; row 0 is ".." except at / */
 static void load(int p)
 {
@@ -321,6 +324,10 @@ static void load(int p)
 	pp->e = ents[p];
 	pp->n = 0;
 	pp->full = 0;
+	if (pp->path[0] != '/') {	/* the Trash */
+		load_trash(p);
+		return;
+	}
 	if (strcmp(pp->path, "/")) {
 		e = &pp->e[pp->n++];
 		strcpy(e->name, "..");
@@ -335,6 +342,10 @@ static void load(int p)
 	}
 	while ((de = readdir(d)) != NULL) {
 		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+			continue;
+		/* the trash folders are shown as the Trash instead */
+		if (!strcmp(de->d_name, "trash") &&
+		    (!strcmp(pp->path, "/") || !strcmp(pp->path, "/data")))
 			continue;
 		if (pp->n >= MAXENT) {
 			pp->full = 1;
@@ -626,7 +637,7 @@ static void draw_status(void)
 	struct pane *pp = &panes[act];
 	char buf[80];
 	int y = win_h - STAT_H;
-	int files = pp->n - (strcmp(pp->path, "/") ? 1 : 0);
+	int files = pp->n - (strcmp(pp->path, "/") && pp->path[0] == '/' ? 1 : 0);
 
 	fill(win, C_FACE, 0, y, win_w, STAT_H);
 	sunken(win, 2, y + 1, win_w - 4, STAT_H - 2);
@@ -776,6 +787,10 @@ static void go_up(int p)
 
 	if (!strcmp(panes[p].path, "/"))
 		return;
+	if (panes[p].path[0] != '/') {	/* the Trash: up is / */
+		go(p, "/");
+		return;
+	}
 	strcpy(path, panes[p].path);
 	parent(path);
 	go(p, path);
@@ -947,6 +962,10 @@ static void open_entry(int p, int i, int with_editor)
 		go_up(p);
 		return;
 	}
+	if (pp->path[0] != '/') {
+		message("Trash", "Restore it first (right-click, Restore).");
+		return;
+	}
 	if (e->cut || join(path, pp->path, e->name) < 0) {
 		message("Files", "The name is too long to open.");
 		return;
@@ -999,7 +1018,9 @@ static void open_entry(int p, int i, int with_editor)
  * D_MSG and D_PROPS just show text with OK.
  */
 enum { D_NONE, D_INPUT, D_ASK, D_MSG, D_PROPS };
-enum { DO_NONE, DO_RENAME, DO_MKDIR, DO_DELETE, DO_NEWFILE, DO_GOTO };
+enum { DO_NONE, DO_RENAME, DO_MKDIR, DO_DELETE, DO_NEWFILE, DO_GOTO,
+       DO_PURGE, DO_EMPTY };
+static int dlg_trash = -1;		/* Delete: the trash folder, -1 for good */
 static int dlg_kind, dlg_do;
 static char dlg_title[32];
 static char dlg_text[4][64];		/* lines of text */
@@ -1288,6 +1309,196 @@ static int delete_tree(const char *path, int depth)
 	return r;
 }
 
+/* ---------- the Trash ---------- */
+
+/*
+ * Delete moves things to a trash folder on the same disk, so it is only a
+ * rename: /trash on the SX-ELKS partition, /data/trash on the data
+ * partition. Each item is kept under a number ("17"; FAT on ELKS needs 8.3
+ * names), and "17.inf" holds where it came from. Files shows the Trash
+ * (View > Trash, or the desktop's Trash icon) with the original names;
+ * there things are restored or deleted for good. /tmp (a RAM disk) and
+ * other disks have no Trash: deleting there is for good.
+ */
+#define TRASH_VIEW	"Trash"		/* pane path of the Trash view */
+static const char *const trash_dirs[2] = { "/trash", "/data/trash" };
+
+static int in_trash(int p)
+{
+	return panes[p].path[0] != '/';
+}
+
+/* the trash folder (0 or 1) for path's disk, or -1: none */
+static int trash_for(const char *path)
+{
+	struct stat st, r, d;
+	int k, n;
+
+	for (k = 0; k < 2; k++) {
+		n = strlen(trash_dirs[k]);
+		if (!strncmp(path, trash_dirs[k], n) && (path[n] == '/' || !path[n]))
+			return -1;
+	}
+	if (lstat(path, &st) < 0 || stat("/", &r) < 0)
+		return -1;
+	if (st.st_dev == r.st_dev)
+		return 0;
+	if (stat("/data", &d) == 0 && d.st_dev != r.st_dev && st.st_dev == d.st_dev)
+		return 1;
+	return -1;
+}
+
+/* the path of trash item 'ref' (and with ".inf", where it came from) */
+static void trash_item(char *out, unsigned short ref, int inf)
+{
+	sprintf(out, "%s/%u%s", trash_dirs[ref >> 14], ref & 0x3fff, inf ? ".inf" : "");
+}
+
+/* read where a trash item came from; -1 if its .inf can't be read */
+static int trash_origin(unsigned short ref, char *orig)
+{
+	char inf[PATHLEN];
+	int fd, n;
+
+	trash_item(inf, ref, 1);
+	fd = open(inf, O_RDONLY);
+	if (fd < 0)
+		return -1;
+	n = read(fd, orig, PATHLEN - 1);
+	close(fd);
+	if (n <= 1 || orig[0] != '/')
+		return -1;
+	orig[n] = '\0';
+	orig[strcspn(orig, "\n")] = '\0';
+	return 0;
+}
+
+static int move_to_trash(const char *path, int k)
+{
+	char item[PATHLEN], inf[PATHLEN];
+	DIR *d;
+	struct dirent *de;
+	unsigned int n, max = 0;
+	int fd;
+
+	mkdir(trash_dirs[k], 0755);
+	d = opendir(trash_dirs[k]);
+	if (!d) {
+		strcpy(op_err, "Can't make the Trash folder");
+		return -1;
+	}
+	while ((de = readdir(d)) != NULL) {	/* the next free number */
+		n = atoi(de->d_name);
+		if (n > max)
+			max = n;
+	}
+	closedir(d);
+	if (max >= 0x3fff) {
+		strcpy(op_err, "The Trash is full: empty it first");
+		return -1;
+	}
+	trash_item(item, (k << 14) | (max + 1), 0);
+	trash_item(inf, (k << 14) | (max + 1), 1);
+	fd = open(inf, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0) {
+		strcpy(op_err, "Can't write to the Trash");
+		return -1;
+	}
+	write(fd, path, strlen(path));
+	write(fd, "\n", 1);
+	close(fd);
+	if (rename(path, item) < 0) {
+		unlink(inf);
+		snprintf(op_err, sizeof(op_err), "Can't move %s to the Trash", base(path));
+		return -1;
+	}
+	return 0;
+}
+
+/* the Trash view: what is in both trash folders, by original name */
+static void load_trash(int p)
+{
+	struct pane *pp = &panes[p];
+	char item[PATHLEN], orig[PATHLEN];
+	DIR *d;
+	struct dirent *de;
+	struct stat st;
+	struct ent *e;
+	const char *dot;
+	unsigned short ref;
+	int k;
+
+	for (k = 0; k < 2; k++) {
+		d = opendir(trash_dirs[k]);
+		if (!d)
+			continue;
+		while ((de = readdir(d)) != NULL) {
+			dot = strrchr(de->d_name, '.');
+			if (!dot || strcmp(dot, ".inf") || atoi(de->d_name) <= 0)
+				continue;
+			if (pp->n >= MAXENT) {
+				pp->full = 1;
+				break;
+			}
+			ref = (k << 14) | (atoi(de->d_name) & 0x3fff);
+			trash_item(item, ref, 0);
+			if (trash_origin(ref, orig) < 0 || lstat(item, &st) < 0)
+				continue;
+			e = &pp->e[pp->n++];
+			strncpy(e->name, base(orig), NAMELEN - 1);
+			e->name[NAMELEN - 1] = '\0';
+			e->cut = strlen(base(orig)) >= NAMELEN;
+			e->mode = st.st_mode;
+			e->size = st.st_size;
+			e->tref = ref;
+		}
+		closedir(d);
+	}
+	qsort(pp->e, pp->n, sizeof(struct ent), ent_cmp);
+	if (pp->sel >= pp->n)
+		pp->sel = pp->n - 1;
+	if (pp->sel < 0)
+		pp->sel = 0;
+	if (!pp->n)
+		strcpy(status_msg, "The Trash is empty");
+}
+
+static void refresh(void);
+static void message(const char *title, const char *msg);
+
+static void restore(int p)
+{
+	struct pane *pp = &panes[p];
+	char item[PATHLEN], orig[PATHLEN], inf[PATHLEN], dir[PATHLEN];
+	struct ent *e;
+
+	if (pp->sel < 0 || pp->sel >= pp->n)
+		return;
+	e = &pp->e[pp->sel];
+	trash_item(item, e->tref, 0);
+	trash_item(inf, e->tref, 1);
+	if (trash_origin(e->tref, orig) < 0) {
+		message("Trash", "Where it came from is not known.");
+		return;
+	}
+	strcpy(dir, orig);
+	parent(dir);
+	if (access(orig, F_OK) == 0) {
+		snprintf(op_err, sizeof(op_err), "%s is already in %s", base(orig), dir);
+		message("Trash", op_err);
+		return;
+	}
+	if (rename(item, orig) < 0) {
+		snprintf(op_err, sizeof(op_err), "Can't put it back in %s", dir);
+		message("Trash", op_err);
+		return;
+	}
+	unlink(inf);
+	refresh();
+	snprintf(status_msg, sizeof(status_msg), "Restored %s to %s", base(orig), dir);
+	draw_status();
+}
+
 static void busy(const char *what)
 {
 	strncpy(status_msg, what, sizeof(status_msg) - 1);
@@ -1341,7 +1552,8 @@ static void transfer(const char *from, const char *dir, int move)
 enum {
 	C_OPEN, C_OPENEDIT, C_CUT, C_COPY, C_PASTE, C_DELETE, C_RENAME,
 	C_PROPS, C_MKDIR, C_NEWFILE, C_REFRESH, C_TERM, C_COPYOTHER, C_MOVEOTHER,
-	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_INSTALL, C_CLOSE, C_SEP
+	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_INSTALL, C_CLOSE,
+	C_TRASH, C_RESTORE, C_PURGE, C_EMPTY, C_SEP
 };
 
 /* the path of the selected entry; -1 if none (or "..") */
@@ -1350,8 +1562,8 @@ static int sel_path(char *out)
 	struct pane *pp = &panes[act];
 	struct ent *e;
 
-	if (pp->sel < 0 || pp->sel >= pp->n)
-		return -1;
+	if (pp->sel < 0 || pp->sel >= pp->n || pp->path[0] != '/')
+		return -1;		/* nothing, or in the Trash */
 	e = &pp->e[pp->sel];
 	if (!strcmp(e->name, "..") || e->cut)
 		return -1;
@@ -1417,14 +1629,46 @@ static void command(int c)
 		transfer(path, panes[!act].path, c == C_MOVEOTHER);
 		break;
 	case C_DELETE:
+		if (in_trash(act)) {
+			command(C_PURGE);
+			break;
+		}
 		if (sel_path(dlg_target) < 0)
 			break;
 		memset(dlg_text, 0, sizeof(dlg_text));
-		snprintf(dlg_text[0], sizeof(dlg_text[0]), "Delete %s%s?",
-		         is_dir(&pp->e[pp->sel]) ? "the folder " : "", base(dlg_target));
-		if (is_dir(&pp->e[pp->sel]))
-			strcpy(dlg_text[1], "Everything in it is deleted too.");
+		dlg_trash = trash_for(dlg_target);
+		if (dlg_trash >= 0) {
+			snprintf(dlg_text[0], sizeof(dlg_text[0]), "Move %s%s to the Trash?",
+			         is_dir(&pp->e[pp->sel]) ? "the folder " : "", base(dlg_target));
+		} else {
+			snprintf(dlg_text[0], sizeof(dlg_text[0]), "Delete %s%s for good?",
+			         is_dir(&pp->e[pp->sel]) ? "the folder " : "", base(dlg_target));
+			strcpy(dlg_text[1], "This disk has no Trash, so it can't be undone.");
+			if (is_dir(&pp->e[pp->sel]))
+				strcpy(dlg_text[2], "Everything in it is deleted too.");
+		}
 		dlg_open(D_ASK, DO_DELETE, "Delete");
+		break;
+	case C_TRASH:
+		go(act, TRASH_VIEW);
+		break;
+	case C_RESTORE:
+		if (in_trash(act))
+			restore(act);
+		break;
+	case C_PURGE:
+		if (!in_trash(act) || pp->sel < 0 || pp->sel >= pp->n)
+			break;
+		trash_item(dlg_target, pp->e[pp->sel].tref, 0);
+		memset(dlg_text, 0, sizeof(dlg_text));
+		snprintf(dlg_text[0], sizeof(dlg_text[0]), "Delete %s for good?", pp->e[pp->sel].name);
+		strcpy(dlg_text[1], "It can't be restored afterwards.");
+		dlg_open(D_ASK, DO_PURGE, "Delete");
+		break;
+	case C_EMPTY:
+		memset(dlg_text, 0, sizeof(dlg_text));
+		strcpy(dlg_text[0], "Delete everything in the Trash for good?");
+		dlg_open(D_ASK, DO_EMPTY, "Empty Trash");
 		break;
 	case C_RENAME:
 		if (sel_path(dlg_target) < 0)
@@ -1523,11 +1767,42 @@ static void dlg_done(int yes)
 	switch (what) {
 	case DO_DELETE:
 		busy("Deleting...");
-		r = delete_tree(dlg_target, 0);
+		if (dlg_trash >= 0) {
+			r = move_to_trash(dlg_target, dlg_trash);
+			status_msg[0] = '\0';
+			if (r < 0) {		/* offer to delete it for good */
+				memset(dlg_text, 0, sizeof(dlg_text));
+				strncpy(dlg_text[0], op_err, sizeof(dlg_text[0]) - 1);
+				strcpy(dlg_text[1], "Delete it for good instead?");
+				dlg_trash = -1;
+				dlg_open(D_ASK, DO_DELETE, "Delete");
+				draw_status();
+				return;
+			}
+		} else
+			r = delete_tree(dlg_target, 0);
 		status_msg[0] = '\0';
 		if (clip[0] && !strcmp(clip, dlg_target))
 			clip[0] = '\0';
 		break;
+	case DO_PURGE:
+		busy("Deleting...");
+		r = delete_tree(dlg_target, 0);
+		strcat(dlg_target, ".inf");
+		if (r == 0)
+			unlink(dlg_target);
+		status_msg[0] = '\0';
+		break;
+	case DO_EMPTY: {
+		int k;
+
+		busy("Emptying the Trash...");
+		for (k = 0; k < 2 && r == 0; k++)
+			if (access(trash_dirs[k], F_OK) == 0)
+				r = delete_tree(trash_dirs[k], 0);
+		status_msg[0] = '\0';
+		break;
+	}
 	case DO_RENAME:
 		if (!dlg_in[0] || !strcmp(dlg_in, base(dlg_target)))
 			return;
@@ -1616,6 +1891,7 @@ static const struct mitem file_menu[] = {
 	{ "Delete",         "Del",    C_DELETE },
 	{ "Properties",     NULL,     C_PROPS },
 	{ NULL,             NULL,     C_SEP },
+	{ "Empty Trash",    NULL,     C_EMPTY },
 	{ "Close",          NULL,     C_CLOSE },
 };
 static const struct mitem edit_menu[] = {
@@ -1630,6 +1906,7 @@ static const struct mitem view_menu[] = {
 	{ "Two Panes",      NULL,     C_TWO },
 	{ "Refresh",        "F5",     C_REFRESH },
 	{ "Go To Folder...", "Ctrl+L", C_GOTO },
+	{ "Trash",          NULL,     C_TRASH },
 	{ NULL,             NULL,     C_SEP },
 	{ "Open Terminal Here", NULL, C_TERM },
 };
@@ -1671,6 +1948,17 @@ static const struct mitem space_menu[] = {
 	{ "Open Terminal Here", NULL, C_TERM },
 	{ "Refresh",        NULL,     C_REFRESH },
 };
+/* right-click in the Trash */
+static const struct mitem trash_menu[] = {
+	{ "Restore",        NULL,     C_RESTORE },
+	{ "Delete for Good", NULL,    C_PURGE },
+	{ NULL,             NULL,     C_SEP },
+	{ "Empty Trash",    NULL,     C_EMPTY },
+};
+static const struct mitem trash_space_menu[] = {
+	{ "Empty Trash",    NULL,     C_EMPTY },
+	{ "Refresh",        NULL,     C_REFRESH },
+};
 static const struct mitem tab_menu[] = {
 	{ "New Tab",        NULL,     C_NEWTAB },
 	{ "Close Tab",      NULL,     C_CLOSETAB },
@@ -1690,15 +1978,23 @@ static int item_on(const struct mitem *it)
 	int have = sel_path(path) == 0;
 
 	switch (it->cmd) {
-	case C_CUT: case C_COPY: case C_DELETE: case C_RENAME: case C_PROPS:
+	case C_CUT: case C_COPY: case C_RENAME: case C_PROPS:
 	case C_OPENEDIT:
 		return have;
 	case C_INSTALL:
 		return have;
 	case C_PASTE:
-		return clip[0] != 0;
+		return clip[0] != 0 && !in_trash(act);
 	case C_COPYOTHER: case C_MOVEOTHER:
-		return two && have;
+		return two && have && !in_trash(!act);
+	case C_RESTORE: case C_PURGE:
+		return in_trash(act) && panes[act].sel >= 0 && panes[act].sel < panes[act].n;
+	case C_DELETE:
+		return have || (in_trash(act) && panes[act].n > 0);
+	case C_EMPTY:
+		return in_trash(act) && panes[act].n > 0;
+	case C_MKDIR: case C_NEWFILE: case C_TERM:
+		return !in_trash(act);
 	case C_CLOSETAB:
 		return ntabs > 1;
 	case C_NEWTAB:
@@ -2045,7 +2341,9 @@ static void button_down(GR_EVENT_BUTTON *e)
 		if (right) {
 			const char *nm = panes[p].e[row].name, *dot = strrchr(nm, '.');
 
-			if (!strcmp(nm, ".."))
+			if (in_trash(p))
+				m_open(trash_menu, NITEMS(trash_menu), x, y, -1);
+			else if (!strcmp(nm, ".."))
 				m_open(space_menu, NITEMS(space_menu), x, y, -1);
 			else if (dot && (!strcmp(dot, ".tar") || !strcmp(dot, ".TAR")) &&
 			         !is_dir(&panes[p].e[row]))
@@ -2053,7 +2351,9 @@ static void button_down(GR_EVENT_BUTTON *e)
 			else
 				m_open(item_menu, NITEMS(item_menu), x, y, -1);
 		}
-	} else if (right)
+	} else if (right && in_trash(p))
+		m_open(trash_space_menu, NITEMS(trash_space_menu), x, y, -1);
+	else if (right)
 		m_open(space_menu, NITEMS(space_menu), x, y, -1);
 }
 
@@ -2129,6 +2429,8 @@ int main(int argc, char **argv)
 
 	if (argc > 1 && argv[1][0] == '/')
 		strncpy(start, argv[1], PATHLEN - 1);
+	else if (argc > 1 && !strcmp(argv[1], TRASH_VIEW))
+		strcpy(start, TRASH_VIEW);	/* the desktop's Trash icon */
 	else if (!getcwd(start, PATHLEN) || !start[0])
 		strcpy(start, "/");
 	start[PATHLEN - 1] = '\0';

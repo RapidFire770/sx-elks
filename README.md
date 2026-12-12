@@ -150,6 +150,13 @@ The image lands in `out/`. `SX_VARIANT=rm ./build.sh` builds the real-mode image
   on whole folders. View > Two Panes (off at first, remembered in
   `/etc/sxfiles.panes`) shows two folders side by side, with Copy/Move to
   Other Pane; Tab switches panes.
+- Trash: Delete in Files moves things to a trash folder on the same disk
+  (`/trash`, or `/data/trash` for the data partition; each item kept under
+  a number with a `.inf` file saying where it came from). The desktop's
+  Trash icon or View > Trash shows them by name: right-click to Restore or
+  Delete for Good, or File > Empty Trash. The `/tmp` RAM disk has no Trash,
+  so Files says when a delete there can't be undone. Space in the Trash is
+  only freed when it is emptied.
 - Every window gets Win95 colours and title bars (bold title, minimize and
   [X] buttons) from `patches/microwindows/0002-win95-window-look.patch` and
   `0004-win95-minimize.patch`. The maximize button is shown greyed out,

@@ -536,6 +536,35 @@ def store16():
     return i
 
 
+# ---------- Trash ----------
+
+def trash32():
+    """a gray waste bin with a lid"""
+    i = Icon(32)
+    i.poly('l', [(7, 9), (24, 9), (22, 30), (9, 30)], outline='k')
+    i.line('w', 8, 10, 10, 29)
+    i.line('d', 23, 10, 21, 29)
+    for x in (12, 15, 18):
+        i.line('d', x, 12, x + (1 if x > 15 else 0) - (1 if x < 15 else 0), 27)
+    i.fill('l', 5, 5, 26, 8)               # lid
+    i.box('k', 5, 5, 26, 8)
+    i.line('w', 6, 6, 25, 6)
+    i.fill('d', 13, 2, 18, 4)              # handle
+    i.box('k', 13, 2, 18, 5)
+    return i
+
+
+def trash16():
+    i = Icon(16)
+    i.poly('l', [(3, 4), (12, 4), (11, 15), (4, 15)], outline='k')
+    i.line('d', 6, 6, 6, 13)
+    i.line('d', 9, 6, 9, 13)
+    i.fill('l', 2, 2, 13, 3)
+    i.box('k', 2, 2, 13, 3)
+    i.box('k', 6, 0, 9, 2)
+    return i
+
+
 # file manager icons go to fileicons.h, not icons.h
 FILE_ICONS = [
     ('folder16', folder16), ('upfolder16', upfolder16), ('doc16', doc16),
@@ -556,6 +585,7 @@ ICONS = [
     ('desktop16', desktop16), ('colors16', colors16),
     ('files32', files32), ('files16', files16),
     ('store32', store32), ('store16', store16),
+    ('trash32', trash32), ('trash16', trash16),
 ]
 
 
