@@ -1,0 +1,1184 @@
+SX-ELKS: Cut, Copy and Paste in the Text Editor and the Terminal
+
+- nxedit: an Edit menu (Cut, Copy, Paste, Select All) next to File, and
+  the same menu on a right-click in the text. Drag the mouse to select;
+  the selection shows white on blue. Ctrl+X, Ctrl+C and Ctrl+V work.
+  Typing, Enter, Tab, Backspace or Delete replace or delete a selection;
+  an arrow key drops it. The text area now also selects BUTTON_UP, so a
+  press grabs the mouse for it: before, the window manager's frame got
+  the grab and a drag never reached the editor.
+- nxterm: drag the mouse to select (shown inverted, dropped when output
+  arrives or a key is typed); a right-click menu has Copy and Paste.
+  Paste types the clipboard into the terminal, line ends as Enter.
+- The clipboard is the file /tmp/clipboard, shared by both programs.
+
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+index bb8cfd1..afd799f 100644
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -47,6 +47,8 @@
+  *   Enter           split line
+  *   Tab             insert spaces
+  *   Ctrl-S          save
++ *   Ctrl-X/C/V      cut, copy, paste (SX-ELKS; drag the mouse to select,
++ *                   right-click for a menu; the clipboard is /tmp/clipboard)
+  *   Escape          quit
+  *
+  */
+@@ -127,6 +129,9 @@
+ #define K_SAVE      15
+ #define K_NEW       16
+ #define K_OPEN      17
++#define K_CUT       18
++#define K_COPY      19
++#define K_PASTE     20
+ 
+ /* ---------- repaint actions ---------- */
+ 
+@@ -205,6 +210,18 @@ static GR_GC_ID gc;
+ 
+ static PaintAction paint_action;
+ 
++/*
++ * SX-ELKS: a selection runs from (sel_line, sel_col) to the cursor.
++ * Mouse drag or Edit > Select All make one; Cut, Copy and Paste use the
++ * clipboard file, which the Terminal shares.
++ */
++#define CLIP_FILE       "/tmp/clipboard"
++#define C_SEL           GR_RGB(0, 0, 128)
++static unsigned char sel_on;
++static unsigned short sel_line, sel_col;
++static unsigned char dragging;
++static unsigned char doc_dirty;
++
+ /* ---------- small utilities ---------- */
+ 
+ static unsigned short c_strlen_u(const char *s)
+@@ -491,6 +508,7 @@ static char *cache_get_line(unsigned short n)
+ 
+ static void doc_new_empty(void)
+ {
++    sel_on = 0;
+     line_count = 1;
+     line_set_empty(0);
+     edit_line = 0;
+@@ -516,6 +534,7 @@ static void load_file(const char *name)
+     current_file[sizeof(current_file) - 1] = '\0';
+ 
+     /* SX-ELKS: forget the previous document (File > Open) */
++    sel_on = 0;
+     edit_dirty = 0;
+     cache_invalidate_all();
+     cx = 0;
+@@ -919,29 +938,77 @@ static void clear_text_row_y(int y)
+     clear_rect(0, y - LINE_HEIGHT + 1, WIN_W, LINE_HEIGHT);
+ }
+ 
+-static void draw_text_line_no_clear(unsigned short line_no)
++/* the selection, start to end (end not included); 0 if there is none */
++static int sel_range(unsigned short *l1, unsigned short *c1,
++                     unsigned short *l2, unsigned short *c2)
+ {
+-    char *s;
+-    unsigned short len;
+-    int y;
+-
+-    if (!line_is_visible(line_no)) {
+-        return;
++    if (!sel_on || (sel_line == cy && sel_col == cx)) {
++        return 0;
++    }
++    if (sel_line < cy || (sel_line == cy && sel_col < cx)) {
++        *l1 = sel_line; *c1 = sel_col; *l2 = cy; *c2 = cx;
++    } else {
++        *l1 = cy; *c1 = cx; *l2 = sel_line; *c2 = sel_col;
+     }
++    return 1;
++}
++
++/*
++ * Draw a line's text from column col at baseline y, the selected part
++ * white on blue. A selected line break shows as one blue cell.
++ */
++static void draw_text_from(unsigned short line_no, unsigned short col, int y)
++{
++    char *s;
++    unsigned short len, l1, c1, l2, c2, a, b;
+ 
+-    y = line_baseline_y(line_no);
+     s = cache_get_line(line_no);
+     len = c_strlen_u(s);
+ 
+-    if (len > 0) {
+-        GrText(win, gc, LEFT_MARGIN, y, s, len, GR_TFASCII);
++    if (col < len) {
++        GrText(win, gc, LEFT_MARGIN + (int)col * CHAR_WIDTH, y,
++               s + col, len - col, GR_TFASCII);
++    }
++    if (!sel_range(&l1, &c1, &l2, &c2) || line_no < l1 || line_no > l2) {
++        return;
+     }
++    a = line_no == l1 ? c1 : 0;
++    b = line_no == l2 ? c2 : len + 1;
++    if (a < col) {
++        a = col;
++    }
++    if (b > len + 1) {
++        b = len + 1;
++    }
++    if (a >= b) {
++        return;
++    }
++    set_fg(C_SEL);
++    GrFillRect(win, gc, LEFT_MARGIN + (int)a * CHAR_WIDTH, y - LINE_HEIGHT + 1,
++               (int)(b - a) * CHAR_WIDTH, LINE_HEIGHT);
++    if (b > len) {
++        b = len;
++    }
++    if (a < b) {
++        GrSetGCForeground(gc, GR_RGB(255, 255, 255));
++        GrSetGCBackground(gc, C_SEL);
++        GrText(win, gc, LEFT_MARGIN + (int)a * CHAR_WIDTH, y,
++               s + a, b - a, GR_TFASCII);
++        GrSetGCBackground(gc, BGCOLOR);
++    }
++    set_fg(FGCOLOR);
++}
++
++static void draw_text_line_no_clear(unsigned short line_no)
++{
++    if (!line_is_visible(line_no)) {
++        return;
++    }
++    draw_text_from(line_no, 0, line_baseline_y(line_no));
+ }
+ 
+ static void draw_line_tail(unsigned short line_no, unsigned short col)
+ {
+-    char *s;
+-    unsigned short len;
+     int x;
+     int y;
+ 
+@@ -953,13 +1020,7 @@ static void draw_line_tail(unsigned short line_no, unsigned short col)
+     y = line_baseline_y(line_no);
+ 
+     clear_rect(x, y - LINE_HEIGHT + 1, WIN_W - x, LINE_HEIGHT);
+-
+-    s = cache_get_line(line_no);
+-    len = c_strlen_u(s);
+-
+-    if (col < len) {
+-        GrText(win, gc, x, y, s + col, len - col, GR_TFASCII);
+-    }
++    draw_text_from(line_no, col, y);
+ }
+ 
+ static void draw_from_line(unsigned short start_line)
+@@ -1045,8 +1106,6 @@ static void draw_cursor(void)
+     draw_cursor_at(cy, cx, FGCOLOR);
+ }
+ 
+-static unsigned char doc_dirty;
+-
+ /* SX-ELKS: a grey status bar with the file name and "Modified" */
+ static void draw_status(void)
+ {
+@@ -1082,8 +1141,6 @@ static void redraw(void)
+     int y;
+     unsigned short line_no;
+     int visible_rows;
+-    char *s;
+-    unsigned short len;
+     int cursor_x;
+     int cursor_y;
+     int first_line;
+@@ -1105,13 +1162,7 @@ static void redraw(void)
+     for (line_no = (unsigned short)first_line;
+          line_no < line_count && y < WIN_H - LINE_HEIGHT;
+          line_no++) {
+-        s = cache_get_line(line_no);
+-        len = c_strlen_u(s);
+-
+-        if (len > 0) {
+-            GrText(win, gc, LEFT_MARGIN, y, s, len, GR_TFASCII);
+-        }
+-
++        draw_text_from(line_no, 0, y);
+         y += LINE_HEIGHT;
+     }
+ 
+@@ -1235,6 +1286,18 @@ static KeyInfo translate_key(GR_EVENT_KEYSTROKE *ks)
+         k.code = K_NEW;
+         return k;
+     }
++    if ((k.ctrl && (ch == 'x' || ch == 'X')) || ch == 24) {
++        k.code = K_CUT;
++        return k;
++    }
++    if ((k.ctrl && (ch == 'c' || ch == 'C')) || ch == 3) {
++        k.code = K_COPY;
++        return k;
++    }
++    if ((k.ctrl && (ch == 'v' || ch == 'V')) || ch == 22) {
++        k.code = K_PASTE;
++        return k;
++    }
+ 
+     /*
+      * Special key names vary slightly between Nano-X versions. These #ifdefs
+@@ -1285,6 +1348,161 @@ static KeyInfo translate_key(GR_EVENT_KEYSTROKE *ks)
+ 
+ static void file_command(int cmd);
+ enum { M_NEW, M_OPEN, M_SAVE, M_SAVEAS, M_SEP, M_EXIT, M_COUNT };
++enum { E_CUT, E_COPY, E_PASTE, E_SEP, E_SELALL, E_COUNT };
++static void edit_command(int cmd);
++
++/* ---------- SX-ELKS: selection, clipboard ---------- */
++
++/* write the selection to the clipboard file; -1 if it can't */
++static int copy_selection(void)
++{
++    unsigned short l1, c1, l2, c2, l, a, b, len;
++    char *t;
++    FILE *f;
++
++    if (!sel_range(&l1, &c1, &l2, &c2)) {
++        return -1;
++    }
++    f = fopen(CLIP_FILE, "w");
++    if (f == NULL) {
++        return -1;
++    }
++    for (l = l1; l <= l2; l++) {
++        t = cache_get_line(l);
++        len = c_strlen_u(t);
++        a = l == l1 ? c1 : 0;
++        b = l == l2 ? c2 : len;
++        if (b > len) {
++            b = len;
++        }
++        if (a < b) {
++            fwrite(t + a, 1, b - a, f);
++        }
++        if (l != l2) {
++            fputc('\n', f);
++        }
++    }
++    fclose(f);
++    return 0;
++}
++
++/* delete the selected text; the cursor goes to where it started */
++static void delete_selection(void)
++{
++    unsigned short l1, c1, l2, c2, i, n, len, tail;
++
++    if (!sel_range(&l1, &c1, &l2, &c2)) {
++        sel_on = 0;
++        return;
++    }
++    sel_on = 0;
++    if (l1 == l2) {
++        load_edit_line(l1);
++        if (c2 > edit_len) {
++            c2 = edit_len;
++        }
++        for (i = c2; i <= edit_len; i++) {
++            editbuf[c1 + i - c2] = editbuf[i];
++        }
++        edit_len -= c2 - c1;
++        edit_dirty = 1;
++        cy = l1;
++        cx = c1;
++        return;
++    }
++    flush_edit_line();
++    line_read(l2, scratch, sizeof(scratch));
++    len = c_strlen_u(scratch);
++    tail = c2 < len ? len - c2 : 0;
++    cy = l1;
++    load_edit_line(l1);
++    if (c1 > edit_len) {
++        c1 = edit_len;
++    }
++    if (c1 + tail > MAX_LINE_LEN) {
++        tail = MAX_LINE_LEN - c1;
++    }
++    for (i = 0; i < tail; i++) {
++        editbuf[c1 + i] = scratch[c2 + i];
++    }
++    edit_len = c1 + tail;
++    editbuf[edit_len] = '\0';
++    edit_dirty = 1;
++    n = l2 - l1;                /* lines l1 + 1 to l2 go */
++    for (i = l1 + 1; i + n < line_count; i++) {
++        line_table[i] = line_table[i + n];
++    }
++    line_count -= n;
++    cache_invalidate_all();
++    cx = c1;
++}
++
++/* insert the clipboard at the cursor */
++static void paste_clipboard(void)
++{
++    FILE *f;
++    int ch;
++
++    f = fopen(CLIP_FILE, "r");
++    if (f == NULL) {
++        return;
++    }
++    delete_selection();
++    while ((ch = fgetc(f)) != EOF) {
++        if (ch == '\n') {
++            if (line_count >= MAX_LINES) {
++                break;
++            }
++            enter_key();
++        } else if (ch == '\t') {
++            insert_tab();
++        } else if (ch >= 32 && ch < 127) {
++            insert_char(ch);
++        }
++    }
++    fclose(f);
++}
++
++static void select_all(void)
++{
++    sel_on = 1;
++    sel_line = 0;
++    sel_col = 0;
++    cy = line_count - 1;
++    load_edit_line(cy);
++    cx = edit_len;
++}
++
++/* Edit menu, right-click menu and Ctrl+X/C/V; the caller repaints */
++static void edit_command(int cmd)
++{
++    unsigned short l1, c1, l2, c2;
++    int have = sel_range(&l1, &c1, &l2, &c2);
++
++    switch (cmd) {
++    case E_CUT:
++        if (have && copy_selection() == 0) {
++            delete_selection();
++            doc_dirty = 1;
++        }
++        break;
++    case E_COPY:
++        if (have) {
++            copy_selection();
++        }
++        break;
++    case E_PASTE:
++        if (access(CLIP_FILE, R_OK) == 0) {
++            paste_clipboard();
++            doc_dirty = 1;
++        }
++        break;
++    case E_SELALL:
++        select_all();
++        break;
++    }
++    keep_cursor_visible();
++}
+ 
+ static int handle_key(GR_EVENT_KEYSTROKE *ks)
+ {
+@@ -1293,6 +1511,7 @@ static int handle_key(GR_EVENT_KEYSTROKE *ks)
+     unsigned short old_cy;
+     unsigned short old_len;
+     unsigned short old_line_count;
++    int full;
+ 
+     old_cx = cx;
+     old_cy = cy;
+@@ -1303,6 +1522,37 @@ static int handle_key(GR_EVENT_KEYSTROKE *ks)
+ 
+     k = translate_key(ks);
+ 
++    /* SX-ELKS: clipboard keys, and keys that replace or drop a selection */
++    if (k.code == K_CUT || k.code == K_COPY || k.code == K_PASTE) {
++        edit_command(k.code == K_CUT ? E_CUT : k.code == K_COPY ? E_COPY : E_PASTE);
++        if (k.code != K_COPY) {
++            paint_set(PAINT_FULL, cy, cx);
++        }
++        return 0;
++    }
++    full = 0;
++    if (sel_on && k.code != K_NONE && k.code != K_SAVE && k.code != K_NEW &&
++        k.code != K_OPEN) {
++        unsigned short l1, c1, l2, c2;
++
++        if (!sel_range(&l1, &c1, &l2, &c2)) {
++            sel_on = 0;
++        } else if (k.code == K_TEXT || k.code == K_ENTER || k.code == K_TAB ||
++                   k.code == K_BS || k.code == K_DEL) {
++            delete_selection();
++            doc_dirty = 1;
++            full = 1;
++            if (k.code == K_BS || k.code == K_DEL) {
++                paint_set(PAINT_FULL, cy, cx);
++                keep_cursor_visible();
++                return 0;
++            }
++        } else {
++            sel_on = 0;         /* a cursor key: the selection goes */
++            full = 1;
++        }
++    }
++
+     switch (k.code) {
+     case K_TEXT:
+         insert_char(k.ch);
+@@ -1442,6 +1692,9 @@ static int handle_key(GR_EVENT_KEYSTROKE *ks)
+         draw_status();
+     }
+ 
++    if (full) {
++        paint_set(PAINT_FULL, cy, cx);
++    }
+     keep_cursor_visible();
+     return 0;
+ }
+@@ -1466,12 +1719,24 @@ static GR_WINDOW_ID frame, mbar, fmenu, dlg;
+ static GR_GC_ID ugc;            /* menus and dialogs, proportional font */
+ static int ufont_h = 13;
+ /* File menu */
+-static const char *const fm_label[M_COUNT] = {
++static const char *const file_label[M_COUNT] = {
+     "New", "Open...", "Save", "Save As...", NULL, "Exit"
+ };
+-static const char *const fm_accel[M_COUNT] = {
++static const char *const file_accel[M_COUNT] = {
+     "Ctrl+N", "Ctrl+O", "Ctrl+S", NULL, NULL, NULL
+ };
++/* Edit menu, also the right-click menu */
++static const char *const edit_label[E_COUNT] = {
++    "Cut", "Copy", "Paste", NULL, "Select All"
++};
++static const char *const edit_accel[E_COUNT] = {
++    "Ctrl+X", "Ctrl+C", "Ctrl+V", NULL, NULL
++};
++enum { MN_FILE, MN_EDIT, MN_POPUP };
++static int fm_which;            /* the open menu */
++static const char *const *fm_label = file_label;
++static const char *const *fm_accel = file_accel;
++static int fm_count = M_COUNT;
+ #define FM_W        150
+ #define FM_ITEM_H   18
+ #define FM_SEP_H    8
+@@ -1593,11 +1858,16 @@ static void set_title(void)
+ static void draw_mbar(void)
+ {
+     ui_fill(mbar, C_FACE, 0, 0, WIN_W, MBAR_H);
+-    if (fmenu) {
++    if (fmenu && fm_which == MN_FILE) {
+         ui_box(mbar, 2, 1, 34, MBAR_H - 2, C_SHADOW, C_WHITE);
+         ui_text(mbar, C_BLACK, 10, (MBAR_H - ufont_h) / 2 + 1, "File");
+     } else
+         ui_text(mbar, C_BLACK, 9, (MBAR_H - ufont_h) / 2, "File");
++    if (fmenu && fm_which == MN_EDIT) {
++        ui_box(mbar, 38, 1, 34, MBAR_H - 2, C_SHADOW, C_WHITE);
++        ui_text(mbar, C_BLACK, 46, (MBAR_H - ufont_h) / 2 + 1, "Edit");
++    } else
++        ui_text(mbar, C_BLACK, 45, (MBAR_H - ufont_h) / 2, "Edit");
+ }
+ 
+ static int fm_item_top(int i)
+@@ -1630,21 +1900,45 @@ static void fm_draw_item(int i)
+ 
+ static void fm_draw(void)
+ {
+-    int i, h = fm_item_top(M_COUNT) + 3;
++    int i, h = fm_item_top(fm_count) + 3;
+ 
+     ui_fill(fmenu, C_FACE, 0, 0, FM_W, h);
+     ui_raised(fmenu, 0, 0, FM_W, h);
+-    for (i = 0; i < M_COUNT; i++)
++    for (i = 0; i < fm_count; i++)
+         fm_draw_item(i);
+ }
+ 
+-static void fm_open(void)
++/* open a menu: File or Edit under the menu bar, or the right-click menu
++   at x, y in the frame */
++static void fm_open_at(int which, int x, int y)
+ {
++    int h;
++
+     if (fmenu || dlg_kind != D_NONE)
+         return;
++    fm_which = which;
++    fm_label = which == MN_FILE ? file_label : edit_label;
++    fm_accel = which == MN_FILE ? file_accel : edit_accel;
++    fm_count = which == MN_FILE ? M_COUNT : E_COUNT;
+     fm_sel = -1;
+-    fmenu = GrNewWindow(frame, 2, MBAR_H - 1, FM_W, fm_item_top(M_COUNT) + 3,
+-                        0, C_FACE, 0);
++    h = fm_item_top(fm_count) + 3;
++    if (which == MN_FILE) {
++        x = 2;
++        y = MBAR_H - 1;
++    } else if (which == MN_EDIT) {
++        x = 38;
++        y = MBAR_H - 1;
++    } else {
++        if (x + FM_W > WIN_W)
++            x = WIN_W - FM_W;
++        if (y + h > WIN_H + MBAR_H)
++            y -= h;
++        if (x < 0)
++            x = 0;
++        if (y < 0)
++            y = 0;
++    }
++    fmenu = GrNewWindow(frame, x, y, FM_W, h, 0, C_FACE, 0);
+     GrSelectEvents(fmenu, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+                    GR_EVENT_MASK_MOUSE_MOTION);
+     GrMapWindow(fmenu);
+@@ -1652,6 +1946,26 @@ static void fm_open(void)
+     draw_mbar();
+ }
+ 
++static void fm_open(void)
++{
++    fm_open_at(MN_FILE, 0, 0);
++}
++
++static void fm_close(void);
++static void redraw(void);
++
++/* an item of the open menu was chosen */
++static void fm_command(int i)
++{
++    if (fm_which == MN_FILE) {
++        file_command(i);
++        return;
++    }
++    fm_close();
++    edit_command(i);
++    redraw();
++}
++
+ static void fm_close(void)
+ {
+     if (!fmenu)
+@@ -1665,7 +1979,7 @@ static int fm_hit(int y)
+ {
+     int i;
+ 
+-    for (i = 0; i < M_COUNT; i++)
++    for (i = 0; i < fm_count; i++)
+         if (fm_label[i] && y >= fm_item_top(i) && y < fm_item_top(i) + FM_ITEM_H)
+             return i;
+     return -1;
+@@ -1691,8 +2005,8 @@ static void fm_step(int dir)
+     do {
+         i += dir;
+         if (i < 0)
+-            i = M_COUNT - 1;
+-        if (i >= M_COUNT)
++            i = fm_count - 1;
++        if (i >= fm_count)
+             i = 0;
+     } while (!fm_label[i]);
+     fm_select(i);
+@@ -2215,35 +2529,159 @@ static int fm_key(int ch)
+     else if (ch == MWKEY_DOWN)
+         fm_step(1);
+     else if ((ch == MWKEY_ENTER || ch == '\r') && fm_sel >= 0)
+-        file_command(fm_sel);
++        fm_command(fm_sel);
++    else if ((ch == MWKEY_LEFT || ch == MWKEY_RIGHT) && fm_which != MN_POPUP) {
++        int other = fm_which == MN_FILE ? MN_EDIT : MN_FILE;
++
++        fm_close();
++        fm_open_at(other, 0, 0);
++        fm_step(1);
++    }
+     else if (ch == MWKEY_ESCAPE || ch == 27 || ch == MWKEY_F10)
+         fm_close();
+     return 1;
+ }
+ 
+-/* click in the text: move the cursor there */
+-static void click_text(int x, int y)
++/* ----- SX-ELKS: mouse in the text: click, drag to select, right-click ----- */
++
++/* BUTTON_UP too: then a press grabs the mouse for the text area, instead
++   of passing on to the window manager's frame, and a drag reaches us */
++#define TEXT_EVENTS (GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
++                     GR_EVENT_MASK_BUTTON_UP)
++
++/* the text position at x, y in the text area, kept inside the document;
++   above or below the text it is the line just past the visible ones */
++static void text_pos(int x, int y, unsigned short *pl, unsigned short *pc)
+ {
+-    unsigned short old_cx = cx, old_cy = cy;
+-    int line, col;
++    int top = TOP_MARGIN - LINE_HEIGHT + 2;
++    int line, col, len;
+ 
+-    line = first_visible_line() + (y - (TOP_MARGIN - LINE_HEIGHT + 2)) / LINE_HEIGHT;
+-    if (y < TOP_MARGIN - LINE_HEIGHT + 2 || line - first_visible_line() >= visible_rows_count())
+-        return;
+-    if (line >= (int)line_count)
++    if (y < top) {
++        line = first_visible_line() - 1;
++    } else {
++        line = first_visible_line() + (y - top) / LINE_HEIGHT;
++        if (line - first_visible_line() >= visible_rows_count()) {
++            line = first_visible_line() + visible_rows_count();
++        }
++    }
++    if (line >= (int)line_count) {
+         line = line_count - 1;
+-    if (line < 0)
++    }
++    if (line < 0) {
+         line = 0;
+-    cy = line;
+-    load_edit_line(cy);
++    }
+     col = (x - LEFT_MARGIN + CHAR_WIDTH / 2) / CHAR_WIDTH;
+-    if (col < 0)
++    if (x < LEFT_MARGIN || col < 0) {
+         col = 0;
+-    if (col > edit_len)
+-        col = edit_len;
+-    cx = col;
+-    retype_cursor_char_no_rect(old_cy, old_cx);
++    }
++    len = c_strlen_u(cache_get_line((unsigned short)line));
++    if (col > len) {
++        col = len;
++    }
++    *pl = (unsigned short)line;
++    *pc = (unsigned short)col;
++}
++
++static void set_cursor(unsigned short l, unsigned short c)
++{
++    cy = l;
++    load_edit_line(cy);
++    cx = c > edit_len ? edit_len : c;
++}
++
++/* clear and draw the visible lines from a to b (either order) */
++static void repaint_lines(unsigned short a, unsigned short b)
++{
++    unsigned short l;
++
++    if (a > b) {
++        l = a; a = b; b = l;
++    }
++    for (l = a; l <= b && l < line_count; l++) {
++        if (line_is_visible(l)) {
++            clear_text_row_y(line_baseline_y(l));
++            draw_text_line_no_clear(l);
++        }
++    }
++}
++
++static void text_button_down(GR_EVENT_BUTTON *e)
++{
++    unsigned short l, c, l1, c1, l2, c2;
++    unsigned short old_cx = cx, old_cy = cy;
++    int had, in_sel = 0;
++
++    if (e->y > WIN_H - LINE_HEIGHT - 4) {
++        return;                 /* the status bar */
++    }
++    text_pos(e->x, e->y, &l, &c);
++    had = sel_range(&l1, &c1, &l2, &c2);
++    if (had) {
++        in_sel = (l > l1 || (l == l1 && c >= c1)) &&
++                 (l < l2 || (l == l2 && c <= c2));
++    }
++    if (e->changebuttons & GR_BUTTON_R) {
++        /* a click outside the selection moves the cursor there first */
++        if (!in_sel) {
++            sel_on = 0;
++            set_cursor(l, c);
++            if (had) {
++                repaint_lines(l1, l2);
++            } else {
++                retype_cursor_char_no_rect(old_cy, old_cx);
++            }
++            draw_cursor();
++        }
++        fm_open_at(MN_POPUP, e->x, e->y + MBAR_H);
++        return;
++    }
++    if (!(e->changebuttons & GR_BUTTON_L)) {
++        return;
++    }
++    sel_on = 0;
++    set_cursor(l, c);
++    if (had) {
++        repaint_lines(l1, l2);
++    } else {
++        retype_cursor_char_no_rect(old_cy, old_cx);
++    }
+     draw_cursor();
++    /* a drag from here selects */
++    sel_on = 1;
++    sel_line = cy;
++    sel_col = cx;
++    dragging = 1;
++    GrSelectEvents(win, TEXT_EVENTS | GR_EVENT_MASK_MOUSE_MOTION);
++}
++
++static void text_drag(int x, int y)
++{
++    unsigned short l, c, old_cy = cy;
++    int old_scroll_y = scroll_y;
++
++    text_pos(x, y, &l, &c);
++    if (l == cy && c == cx) {
++        return;
++    }
++    set_cursor(l, c);
++    keep_cursor_visible();
++    if (scroll_y != old_scroll_y) {
++        redraw();
++        return;
++    }
++    repaint_lines(old_cy, cy);
++    draw_cursor();
++}
++
++static void text_button_up(void)
++{
++    unsigned short l1, c1, l2, c2;
++
++    dragging = 0;
++    GrSelectEvents(win, TEXT_EVENTS);
++    if (!sel_range(&l1, &c1, &l2, &c2)) {
++        sel_on = 0;
++    }
+ }
+ 
+ /* ---------- Nano-X setup and main ---------- */
+@@ -2294,7 +2732,7 @@ static int nx_init(void)
+     GrSetGCForeground(gc, FGCOLOR);
+     GrSetGCBackground(gc, BGCOLOR);
+ 
+-    GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
++    GrSelectEvents(win, TEXT_EVENTS);
+     GrSelectEvents(mbar, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
+     GrSelectEvents(frame, GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ |
+                    GR_EVENT_MASK_UPDATE);
+@@ -2372,23 +2810,32 @@ int main(int argc, char **argv)
+             } else if (fmenu && ev.button.wid == fmenu) {
+                 int i = fm_hit(ev.button.y);
+                 if (i >= 0)
+-                    file_command(i);
++                    fm_command(i);
+             } else if (ev.button.wid == mbar) {
+                 if (fmenu)
+                     fm_close();
+-                else if (ev.button.x < 40)
++                else if (ev.button.x < 38)
+                     fm_open();
++                else if (ev.button.x < 74)
++                    fm_open_at(MN_EDIT, 0, 0);
+             } else if (ev.button.wid == win) {
+                 if (fmenu)
+                     fm_close();
+                 else
+-                    click_text(ev.button.x, ev.button.y);
++                    text_button_down(&ev.button);
+             }
+             break;
+ 
++        case GR_EVENT_TYPE_BUTTON_UP:
++            if (dragging)
++                text_button_up();
++            break;
++
+         case GR_EVENT_TYPE_MOUSE_MOTION:
+             if (fmenu && ev.mouse.wid == fmenu)
+                 fm_select(fm_hit(ev.mouse.y));
++            else if (dragging && ev.mouse.wid == win)
++                text_drag(ev.mouse.x, ev.mouse.y);
+             break;
+ 
+         case GR_EVENT_TYPE_KEY_DOWN:
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index f876101..0ff0940 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -1357,6 +1357,288 @@ init(void)
+     escstate = 0;
+ }
+ 
++/*
++ * SX-ELKS: select text with the mouse (drag), and a right-click menu with
++ * Copy and Paste. The clipboard is a file the Text Editor shares. A
++ * selection shows inverted; output to the terminal or a key drops it.
++ * The menu window is drawn with the real Gr calls, written as (GrText)
++ * etc., so it doesn't go into the screen copy.
++ */
++#define CLIP_FILE "/tmp/clipboard"
++static int sel_on, sel_drag;            /* a selection shows; being dragged */
++static int sel_r0, sel_c0, sel_r1, sel_c1;      /* anchor and other end */
++static GR_WINDOW_ID pmenu;              /* the right-click menu */
++static GR_GC_ID pgc;
++static int pm_sel = -1;
++#define PM_W    96
++#define PM_IH   18
++#define PM_N    2
++#define PM_H    (PM_N * PM_IH + 6)
++static const char *const pm_label[PM_N] = { "Copy", "Paste" };
++#define DRAG_EVENTS (GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_BUTTON_UP | \
++        GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_KEY_DOWN | \
++        GR_EVENT_MASK_FOCUS_IN | GR_EVENT_MASK_FOCUS_OUT | \
++        GR_EVENT_MASK_UPDATE | GR_EVENT_MASK_CLOSE_REQ)
++
++/* the selection in reading order, end cell not included; 0 if empty */
++static int
++sel_order(int *r0, int *c0, int *r1, int *c1)
++{
++    if (!sel_on)
++        return 0;
++    if (sel_r0 < sel_r1 || (sel_r0 == sel_r1 && sel_c0 <= sel_c1)) {
++        *r0 = sel_r0; *c0 = sel_c0; *r1 = sel_r1; *c1 = sel_c1;
++    } else {
++        *r0 = sel_r1; *c0 = sel_c1; *r1 = sel_r0; *c1 = sel_c0;
++    }
++    return !(*r0 == *r1 && *c0 == *c1);
++}
++
++/* invert the selected cells inside a pixel rectangle (again puts them back) */
++static void
++sel_invert_in(int x, int y, int w, int h)
++{
++    int     r0, c0, r1, c1, r, a, b, px, px2, py, py2;
++
++    if (!sel_order(&r0, &c0, &r1, &c1))
++        return;
++    GrSetGCMode(gc1, GR_MODE_XOR);
++    GrSetGCForeground(gc1, WHITE);
++    for (r = r0; r <= r1; r++) {
++        a = r == r0 ? c0 : 0;
++        b = r == r1 ? c1 : col;
++        px = a * fonw; px2 = b * fonw;
++        py = r * fonh; py2 = py + fonh;
++        if (px < x) px = x;
++        if (px2 > x + w) px2 = x + w;
++        if (py < y) py = y;
++        if (py2 > y + h) py2 = y + h;
++        if (px2 > px && py2 > py)
++            GrFillRect(w1, gc1, px, py, px2 - px, py2 - py);
++    }
++    GrSetGCForeground(gc1, gi.foreground);
++    GrSetGCMode(gc1, GR_MODE_COPY);
++}
++
++static void
++sel_invert(void)
++{
++    sel_invert_in(0, 0, winw, winh);
++}
++
++/* drop the selection */
++static void
++sel_clear(void)
++{
++    if (sel_on) {
++        hide_cursor();
++        sel_invert();
++        sel_on = 0;
++    }
++    sel_drag = 0;
++}
++
++/* the cell boundary nearest x, y */
++static void
++sel_pos(int x, int y, int *r, int *c)
++{
++    *r = y / fonh;
++    *c = (x + fonw / 2) / fonw;
++    if (y < 0) *r = 0;
++    if (*r >= row) *r = row - 1;
++    if (x < 0) *c = 0;
++    if (*c > col) *c = col;
++}
++
++static void
++sel_start(int x, int y)
++{
++    sel_clear();
++    hide_cursor();
++    sel_on = 1;
++    sel_drag = 1;
++    sel_pos(x, y, &sel_r0, &sel_c0);
++    sel_r1 = sel_r0;
++    sel_c1 = sel_c0;
++    GrSelectEvents(w1, DRAG_EVENTS | GR_EVENT_MASK_MOUSE_MOTION);
++}
++
++static void
++sel_move(int x, int y)
++{
++    int     r, c;
++
++    sel_pos(x, y, &r, &c);
++    if (r == sel_r1 && c == sel_c1)
++        return;
++    hide_cursor();
++    sel_invert();               /* the old selection off, the new one on */
++    sel_r1 = r;
++    sel_c1 = c;
++    sel_invert();
++}
++
++static void
++sel_end(void)
++{
++    int     r0, c0, r1, c1;
++
++    sel_drag = 0;
++    GrSelectEvents(w1, DRAG_EVENTS);
++    if (!sel_order(&r0, &c0, &r1, &c1))
++        sel_on = 0;
++}
++
++/* write the selected text to the clipboard, spaces at line ends dropped */
++static void
++sel_copy(void)
++{
++    int     r0, c0, r1, c1, r, a, b;
++    FILE   *f;
++
++    if (!sel_order(&r0, &c0, &r1, &c1))
++        return;
++    f = fopen(CLIP_FILE, "w");
++    if (f == NULL)
++        return;
++    for (r = r0; r <= r1; r++) {
++        a = r == r0 ? c0 : 0;
++        b = r == r1 ? c1 : col;
++        if (b > stdcol)
++            b = stdcol;
++        while (b > a && sh_ch[r][b - 1] == ' ')
++            b--;
++        if (b > a)
++            fwrite(&sh_ch[r][a], 1, b - a, f);
++        if (r != r1)
++            fputc('\n', f);
++    }
++    fclose(f);
++}
++
++/* type the clipboard into the terminal, line ends as Enter */
++static void
++clip_paste(void)
++{
++    FILE   *f;
++    int     ch;
++    char    c;
++
++    f = fopen(CLIP_FILE, "r");
++    if (f == NULL)
++        return;
++    while ((ch = fgetc(f)) != EOF) {
++        if (ch == '\n')
++            ch = '\r';
++        c = (char)ch;
++        write(termfd, &c, 1);
++    }
++    fclose(f);
++}
++
++static void
++pm_draw_item(int i)
++{
++    int     r0, c0, r1, c1;
++    int     y = 3 + i * PM_IH;
++    int     on = (i == 0) ? sel_order(&r0, &c0, &r1, &c1) : 1;
++
++    (GrSetGCForeground)(pgc, i == pm_sel && on ? MWRGB(0, 0, 128) : MWRGB(192, 192, 192));
++    (GrFillRect)(pmenu, pgc, 3, y, PM_W - 6, PM_IH);
++    (GrSetGCForeground)(pgc, !on ? MWRGB(128, 128, 128) :
++                        i == pm_sel ? MWRGB(255, 255, 255) : MWRGB(0, 0, 0));
++    (GrText)(pmenu, pgc, 18, y + 3, (void *)pm_label[i], strlen(pm_label[i]),
++            GR_TFASCII | GR_TFTOP);
++}
++
++static void
++pm_draw(void)
++{
++    int     i;
++
++    (GrSetGCForeground)(pgc, MWRGB(192, 192, 192));
++    (GrFillRect)(pmenu, pgc, 0, 0, PM_W, PM_H);
++    (GrSetGCForeground)(pgc, MWRGB(255, 255, 255));
++    GrLine(pmenu, pgc, 1, 1, PM_W - 2, 1);
++    GrLine(pmenu, pgc, 1, 1, 1, PM_H - 2);
++    (GrSetGCForeground)(pgc, MWRGB(128, 128, 128));
++    GrLine(pmenu, pgc, 1, PM_H - 2, PM_W - 2, PM_H - 2);
++    GrLine(pmenu, pgc, PM_W - 2, 1, PM_W - 2, PM_H - 2);
++    (GrSetGCForeground)(pgc, MWRGB(0, 0, 0));
++    GrLine(pmenu, pgc, 0, PM_H - 1, PM_W - 1, PM_H - 1);
++    GrLine(pmenu, pgc, PM_W - 1, 0, PM_W - 1, PM_H - 1);
++    for (i = 0; i < PM_N; i++)
++        pm_draw_item(i);
++}
++
++static void
++pm_close(void)
++{
++    if (pmenu) {
++        GrDestroyWindow(pmenu);
++        pmenu = 0;
++    }
++}
++
++static void
++pm_open(int x, int y)
++{
++    pm_close();
++    if (!pgc) {
++        pgc = GrNewGC();
++        (GrSetGCUseBackground)(pgc, GR_FALSE);
++    }
++    if (x + PM_W > winw)
++        x = winw - PM_W;
++    if (y + PM_H > winh)
++        y -= PM_H;
++    if (x < 0) x = 0;
++    if (y < 0) y = 0;
++    pm_sel = -1;
++    pmenu = GrNewWindow(w1, x, y, PM_W, PM_H, 0, MWRGB(192, 192, 192), 0);
++    GrSelectEvents(pmenu, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
++                   GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_MOTION);
++    GrMapWindow(pmenu);
++}
++
++static int
++pm_hit(int y)
++{
++    int     i = (y - 3) / PM_IH;
++
++    return (y < 3 || i >= PM_N) ? -1 : i;
++}
++
++static void
++pm_choose(int i)
++{
++    pm_close();
++    if (i == 0)
++        sel_copy();
++    else if (i == 1) {
++        sel_clear();
++        clip_paste();
++    }
++}
++
++/* a mouse button went down in the terminal or its menu */
++static void
++mouse_down(GR_EVENT_BUTTON *e)
++{
++    if (pmenu && e->wid == pmenu) {
++        pm_choose(pm_hit(e->y));
++        return;
++    }
++    if (pmenu) {
++        pm_close();
++        return;
++    }
++    if (e->changebuttons & GR_BUTTON_R)
++        pm_open(e->x, e->y);
++    else if (e->changebuttons & GR_BUTTON_L)
++        sel_start(e->x, e->y);
++}
++
+ /*
+  * general code...
+  */
+@@ -1400,8 +1682,11 @@ term(void)
+                 *buf = kp->ch & 0xff;
+                 bufflen = 1;
+             }
+-            if (bufflen > 0)
++            if (bufflen > 0) {
++                pm_close();
++                sel_clear();
+                 write(termfd, buf, bufflen);
++            }
+             break;
+ 
+         case GR_EVENT_TYPE_FOCUS_IN:
+@@ -1411,6 +1696,27 @@ term(void)
+         case GR_EVENT_TYPE_BUTTON_DOWN:
+             /* SX-ELKS: a click in the window makes it the active one */
+             GrSetFocus(w1);
++            mouse_down(&wevent.button);
++            break;
++
++        case GR_EVENT_TYPE_BUTTON_UP:
++            if (sel_drag)
++                sel_end();
++            break;
++
++        case GR_EVENT_TYPE_MOUSE_MOTION:
++            if (pmenu && wevent.mouse.wid == pmenu) {
++                int     i = pm_hit(wevent.mouse.y), old = pm_sel;
++
++                if (i != old) {
++                    pm_sel = i;
++                    if (old >= 0)
++                        pm_draw_item(old);
++                    if (i >= 0)
++                        pm_draw_item(i);
++                }
++            } else if (sel_drag && wevent.mouse.wid == w1)
++                sel_move(wevent.mouse.x, wevent.mouse.y);
+             break;
+ 
+         case GR_EVENT_TYPE_FOCUS_OUT:
+@@ -1431,10 +1737,16 @@ term(void)
+                 GrRegisterInput(termfd);
+                 gotexpose = GR_TRUE;
+             }
++            if (pmenu && wevent.exposure.wid == pmenu) {
++                pm_draw();
++                break;
++            }
+             /* SX-ELKS: paint back what was under a closed window */
+             hide_cursor();
+             sh_expose(wevent.exposure.x, wevent.exposure.y,
+                       wevent.exposure.width, wevent.exposure.height);
++            sel_invert_in(wevent.exposure.x, wevent.exposure.y,
++                          wevent.exposure.width, wevent.exposure.height);
+             break;
+ 
+         case GR_EVENT_TYPE_FDINPUT:
+@@ -1442,6 +1754,7 @@ term(void)
+                 break;          /* wait until mapped before reading */
+             hide_cursor();
+             if ((in = read(termfd, buf, sizeof(buf))) > 0) {
++                sel_clear();
+                 for (l = 0; l < in; l++) {
+                     printc(buf[l]);
+                 }
+@@ -1931,10 +2244,8 @@ main(int argc, char **argv)
+     w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|GR_WM_PROPS_NORESIZE, TITLE, GR_ROOT_WINDOW_ID, -1, -1,
+                        winw, winh, stdbackground);
+ 
+-    GrSelectEvents(w1, GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_EXPOSURE |
+-                   GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_FOCUS_IN |
+-                   GR_EVENT_MASK_FOCUS_OUT | GR_EVENT_MASK_UPDATE |
+-                   GR_EVENT_MASK_CLOSE_REQ);
++    /* SX-ELKS: BUTTON_UP too, so a drag stays with the terminal */
++    GrSelectEvents(w1, DRAG_EVENTS);
+     GrMapWindow(w1);
+ 
+     gc1 = GrNewGC();
