@@ -83,6 +83,7 @@ static char status[80];
 
 static GR_WINDOW_ID win, dlg;
 static GR_GC_ID gc, gcb;
+#include "sxfield.h"
 static int font_h = 13;
 
 /* double-click */
@@ -673,6 +674,7 @@ static void select_row(int i)
 #define DLG_W		300
 #define DLG_H		110
 static char dlg_in[48];
+static struct field dlg_f;
 
 static void dlg_draw(void)
 {
@@ -682,9 +684,7 @@ static void dlg_draw(void)
 	text(dlg, C_WHITE, 8, 3 + (18 - font_h) / 2, "Store Server");
 	text(dlg, C_BLACK, 12, 28, "Address of the store (PC address:port):");
 	sunken(dlg, 12, 46, DLG_W - 24, 22);
-	fill(dlg, C_WHITE, 14, 48, DLG_W - 28, 18);
-	text(dlg, C_BLACK, 17, 48 + (18 - font_h) / 2, dlg_in);
-	line(dlg, C_BLACK, 17 + text_width(dlg_in) + 1, 50, 17 + text_width(dlg_in) + 1, 63);
+	field_draw(&dlg_f, dlg, 14, 48, DLG_W - 28, 18, 1);
 	button(dlg, DLG_W / 2 - BTN_W - 4, DLG_H - 32, BTN_W, "OK", 1);
 	button(dlg, DLG_W / 2 + 4, DLG_H - 32, BTN_W, "Cancel", 1);
 }
@@ -692,6 +692,7 @@ static void dlg_draw(void)
 static void dlg_open(void)
 {
 	strcpy(dlg_in, server);
+	field_init(&dlg_f, dlg_in, sizeof(dlg_in) - 1, 1);
 	dlg = GrNewWindow(win, (WIN_W - DLG_W) / 2, (WIN_H - DLG_H) / 2, DLG_W, DLG_H,
 	                  0, C_FACE, 0);
 	GrSelectEvents(dlg, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
@@ -723,19 +724,20 @@ static void dlg_done(int ok)
 
 static void dlg_key(int ch)
 {
-	int n = strlen(dlg_in);
-
-	if (ch == MWKEY_ENTER || ch == '\n')
+	if (ch == MWKEY_ENTER || ch == '\n' || ch == '\r')
 		dlg_done(1);
 	else if (ch == MWKEY_ESCAPE)
 		dlg_done(0);
-	else if ((ch == MWKEY_BACKSPACE || ch == 127) && n > 0) {
-		dlg_in[n - 1] = '\0';
-		dlg_draw();
-	} else if (ch > ' ' && ch < 127 && n < (int)sizeof(dlg_in) - 1) {
-		dlg_in[n] = ch;
-		dlg_in[n + 1] = '\0';
-		dlg_draw();
+	else if (field_key(&dlg_f, ch, " "))
+		field_draw(&dlg_f, dlg, 14, 48, DLG_W - 28, 18, 1);
+}
+
+/* a click in the text box puts the cursor there */
+static void dlg_press(int x, int y)
+{
+	if (x >= 14 && x < DLG_W - 14 && y >= 46 && y < 68) {
+		field_click(&dlg_f, x - 14);
+		field_draw(&dlg_f, dlg, 14, 48, DLG_W - 28, 18, 1);
 	}
 }
 
@@ -870,6 +872,8 @@ int main(int argc, char **argv)
 		case GR_EVENT_TYPE_BUTTON_DOWN:
 			if (!dlg)
 				click(&ev.button);
+			else if (ev.button.wid == dlg)
+				dlg_press(ev.button.x, ev.button.y);
 			break;
 		case GR_EVENT_TYPE_BUTTON_UP:
 			if (dlg && ev.button.wid == dlg)

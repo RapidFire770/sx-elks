@@ -218,6 +218,7 @@ static const char help_text[] =
 
 static GR_WINDOW_ID desk, bar, dlg, rdlg, cal;
 static GR_GC_ID gc, gcb;		/* gc: text etc, gcb: bitmaps */
+#include "sxfield.h"
 static int scr_w, scr_h;
 
 struct menu {
@@ -1885,7 +1886,7 @@ static void dlg_key(GR_KEY key)
 #define RUN_MAX		64
 
 static char run_line[RUN_MAX + 1];
-static int run_len;
+static struct field run_f;		/* the text box editing run_line */
 static int run_pressed = -1;		/* 0 OK, 1 Cancel */
 
 static void draw_run_button(int which)
@@ -1911,18 +1912,10 @@ static void draw_run_button(int which)
 
 static void draw_run_field(void)
 {
-	const char *p = run_line;
-	int tw;
-
 	/* sunken white field, Win95 style: 2 pixel bevel */
 	box3d(rdlg, RUN_FX, RUN_FY, RUN_FW, RUN_FH, C_DKGRAY, C_WHITE);
 	box3d(rdlg, RUN_FX + 1, RUN_FY + 1, RUN_FW - 2, RUN_FH - 2, C_BLACK, C_FACE);
-	fill(rdlg, C_WHITE, RUN_FX + 2, RUN_FY + 2, RUN_FW - 4, RUN_FH - 4);
-	while (*p && text_width(p) > RUN_FW - 12)	/* show the end */
-		p++;
-	text(rdlg, C_BLACK, RUN_FX + 4, RUN_FY + 4, p);
-	tw = text_width(p);
-	vline(rdlg, C_BLACK, RUN_FX + 5 + tw, RUN_FY + 4, RUN_FY + RUN_FH - 5);
+	field_draw(&run_f, rdlg, RUN_FX + 2, RUN_FY + 2, RUN_FW - 4, RUN_FH - 4, 1);
 }
 
 static void draw_run(void)
@@ -1944,6 +1937,7 @@ static void open_runbox(void)
 		return;
 	}
 	run_pressed = -1;
+	field_init(&run_f, run_line, RUN_MAX, 1);	/* last command, selected */
 	rdlg = GrNewWindowEx(GR_WM_PROPS_APPFRAME | GR_WM_PROPS_CAPTION |
 		GR_WM_PROPS_CLOSEBOX | GR_WM_PROPS_NORESIZE, "Run",
 		GR_ROOT_WINDOW_ID, 8, scr_h - BAR_H - RUN_H - 40,
@@ -1987,6 +1981,11 @@ static void run_ok(void)
 
 static void run_button_down(int x, int y)
 {
+	if (in_rect(x, y, RUN_FX, RUN_FY, RUN_FW, RUN_FH)) {
+		field_click(&run_f, x - RUN_FX - 2);
+		draw_run_field();
+		return;
+	}
 	if (in_rect(x, y, RUN_B1X, RUN_BY, BTN_W, BTN_H))
 		run_pressed = 0;
 	else if (in_rect(x, y, RUN_B2X, RUN_BY, BTN_W, BTN_H))
@@ -2022,19 +2021,11 @@ static void run_key(GR_KEY key)
 	case MWKEY_ESCAPE:
 		close_runbox();
 		return;
-	case MWKEY_BACKSPACE:
-	case 127:
-		if (run_len)
-			run_line[--run_len] = '\0';
-		break;
 	default:
-		if (key < ' ' || key > '~' || run_len >= RUN_MAX)
-			return;
-		run_line[run_len++] = key;
-		run_line[run_len] = '\0';
+		if (field_key(&run_f, key, NULL))
+			draw_run_field();
 		break;
 	}
-	draw_run_field();
 }
 
 /* ---------- events ---------- */
