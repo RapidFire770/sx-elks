@@ -9,8 +9,8 @@
  * Mouse: click selects, double-click opens (a folder opens in place, a
  * text file in the Text Editor, a .jpg in the Image Viewer, a program
  * runs). Right-click a file, a folder, the empty part of the list or a
- * tab for a menu. The wheel scrolls. Click a tab to switch, "+" for a
- * new tab.
+ * tab for a menu. A .tar package installs with sxpkg (in a Terminal).
+ * The wheel scrolls. Click a tab to switch, "+" for a new tab.
  *
  * Keys: Up/Down/PgUp/PgDn/Home/End move, Enter opens, Backspace goes up,
  * Delete deletes, F2 renames, F5 refreshes, Tab switches panes,
@@ -887,6 +887,12 @@ static void open_entry(int p, int i, int with_editor)
 		run("nxjpeg", path);
 		return;
 	}
+	if (dot && (!strcmp(dot, ".tar") || !strcmp(dot, ".TAR"))) {
+		/* a program package: sxpkg asks, then installs it on /data */
+		snprintf(cmd, sizeof(cmd), "sxpkg install \"%s\"", path);
+		run("nxterm", cmd);
+		return;
+	}
 	if (dot && !strcmp(dot, ".sh")) {
 		snprintf(cmd, sizeof(cmd), "sh \"%s\"", path);
 		run("nxterm", cmd);
@@ -1285,7 +1291,7 @@ static void transfer(const char *from, const char *dir, int move)
 enum {
 	C_OPEN, C_OPENEDIT, C_CUT, C_COPY, C_PASTE, C_DELETE, C_RENAME,
 	C_PROPS, C_MKDIR, C_NEWFILE, C_REFRESH, C_TERM, C_COPYOTHER, C_MOVEOTHER,
-	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_CLOSE, C_SEP
+	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_INSTALL, C_CLOSE, C_SEP
 };
 
 /* the path of the selected entry; -1 if none (or "..") */
@@ -1331,6 +1337,7 @@ static void command(int c)
 	char path[PATHLEN];
 
 	switch (c) {
+	case C_INSTALL:
 	case C_OPEN:
 	case C_OPENEDIT:
 		if (pp->sel >= 0 && pp->sel < pp->n)
@@ -1582,6 +1589,20 @@ static const struct mitem item_menu[] = {
 	{ NULL,             NULL,     C_SEP },
 	{ "Properties",     NULL,     C_PROPS },
 };
+/* right-click on a .tar package */
+static const struct mitem tar_menu[] = {
+	{ "Install Program", NULL,    C_INSTALL },
+	{ NULL,             NULL,     C_SEP },
+	{ "Cut",            NULL,     C_CUT },
+	{ "Copy",           NULL,     C_COPY },
+	{ "Copy to Other Pane", NULL, C_COPYOTHER },
+	{ "Move to Other Pane", NULL, C_MOVEOTHER },
+	{ NULL,             NULL,     C_SEP },
+	{ "Delete",         NULL,     C_DELETE },
+	{ "Rename",         NULL,     C_RENAME },
+	{ NULL,             NULL,     C_SEP },
+	{ "Properties",     NULL,     C_PROPS },
+};
 static const struct mitem space_menu[] = {
 	{ "Paste",          NULL,     C_PASTE },
 	{ NULL,             NULL,     C_SEP },
@@ -1612,6 +1633,8 @@ static int item_on(const struct mitem *it)
 	switch (it->cmd) {
 	case C_CUT: case C_COPY: case C_DELETE: case C_RENAME: case C_PROPS:
 	case C_OPENEDIT:
+		return have;
+	case C_INSTALL:
 		return have;
 	case C_PASTE:
 		return clip[0] != 0;
@@ -1954,10 +1977,17 @@ static void button_down(GR_EVENT_BUTTON *e)
 		last_row = row;
 		last_pane = p;
 		last_time = e->time;
-		if (right)
-			m_open(strcmp(panes[p].e[row].name, "..") ? item_menu : space_menu,
-			       strcmp(panes[p].e[row].name, "..") ? NITEMS(item_menu) : NITEMS(space_menu),
-			       x, y, -1);
+		if (right) {
+			const char *nm = panes[p].e[row].name, *dot = strrchr(nm, '.');
+
+			if (!strcmp(nm, ".."))
+				m_open(space_menu, NITEMS(space_menu), x, y, -1);
+			else if (dot && (!strcmp(dot, ".tar") || !strcmp(dot, ".TAR")) &&
+			         !is_dir(&panes[p].e[row]))
+				m_open(tar_menu, NITEMS(tar_menu), x, y, -1);
+			else
+				m_open(item_menu, NITEMS(item_menu), x, y, -1);
+		}
 	} else if (right)
 		m_open(space_menu, NITEMS(space_menu), x, y, -1);
 }
