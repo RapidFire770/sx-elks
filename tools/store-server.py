@@ -64,9 +64,13 @@ def pack_folder(folder, out):
                 t.add(p, part, filter=norm)
 
 
-def check_names(tar):
+def check_names(tar, system=False):
     for m in tar.getmembers():
         if m.name == 'app.txt':
+            continue
+        # a System Update's files go to the SX-ELKS (MINIX) partition, so
+        # their names need not be 8.3: only its download is on FAT
+        if system and m.name.strip('./').split('/')[0] == 'sys':
             continue
         for part in m.name.strip('./').split('/'):
             if part not in ('bin', 'lib') and not SHORT.match(part):
@@ -99,11 +103,11 @@ def build_index(folder):
             continue
         try:
             with tarfile.open(p) as t:
-                bad = check_names(t)
+                info = app_info(t.extractfile('app.txt').read().decode('latin-1'))
+                bad = check_names(t, info.get('system') == 'yes')
                 if bad:
                     problems.append(f'{name}: {bad} is not an 8.3 lower-case name')
                     continue
-                info = app_info(t.extractfile('app.txt').read().decode('latin-1'))
         except (KeyError, tarfile.TarError, OSError) as e:
             problems.append(f'{name}: not a package ({e})')
             continue
