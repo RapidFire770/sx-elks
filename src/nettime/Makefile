@@ -8,7 +8,7 @@ CFLAGS += -DELKS=1
 all: nettime
 
 nettime: nettime.o
-	$(LD) $(LDFLAGS) -maout-heap=1024 -maout-stack=2048 -o $@ $^ $(LDLIBS)
+	$(LD) $(LDFLAGS) -maout-heap=4096 -maout-stack=2048 -o $@ $^ $(LDLIBS)
 
 install: nettime
 	cp nettime $(ELKS)/elkscmd/rootfs_template/bin/
