@@ -11,7 +11,7 @@ SX-ELKS: a client asks for one event at a time (desktop freeze)
   it is owed and asks again only when none is.
 
 diff --git a/src/nanox/client.c b/src/nanox/client.c
-index b8f3e03..b88df0a 100644
+index b8f3e03..fcf0d11 100644
 --- a/src/nanox/client.c
 +++ b/src/nanox/client.c
 @@ -85,6 +85,20 @@ static fd_set regfdset;
@@ -53,9 +53,9 @@ index b8f3e03..b88df0a 100644
 -	GrFlush();
 +	if (nxEventsOwed <= 0) {	/* SX-ELKS: one at a time (see above) */
 +		AllocReq(GetNextEvent);
-+		GrFlush();
 +		nxEventsOwed = 1;
 +	}
++	GrFlush();			/* and send what was drawn before */
  
  	FD_SET(nxSocket, rfds);
  	if(nxSocket > *maxfd)

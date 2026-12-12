@@ -18,7 +18,9 @@
  *   sxset [desktop|colors|terminal|mouse|datetime]   opens at that page
  *
  * Keys: Left/Right change page, Up/Down change the choice on the page,
- * Enter is OK, Esc is Cancel.
+ * Enter is OK, Esc is Cancel. On the Date & Time page the month and the
+ * time zone are drop-down lists, the other numbers can be typed (click
+ * one, or Tab), and an arrow held down repeats.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -912,9 +914,6 @@ static void draw_mouse_page(void)
 
 /* ---------- Date & Time page ---------- */
 
-static void draw_page(void);
-static void draw_button(int b);
-
 #define DT_Y0		(PANEL_Y + 16)
 #define SPIN_H		20
 #define NSPINS		7
@@ -922,10 +921,73 @@ enum { S_MON, S_DAY, S_YEAR, S_HOUR, S_MIN, S_AMPM, S_ZONE };
 static const short spin_x[NSPINS] = { 70, 180, 226, 70, 124, 174, 20 };
 static const short spin_y[NSPINS] = { 0, 0, 0, 30, 30, 30, 84 };
 static const short spin_w[NSPINS] = { 104, 40, 60, 46, 46, 50, 330 };
+#define IS_LIST(i)	((i) == S_MON || (i) == S_ZONE)	/* drop-down lists */
 #define DST_Y		(DT_Y0 + 112)
 #define NET_Y		(DT_Y0 + 150)
 #define NOW_X		268
 #define NOW_W		80
+#define SB_W		16		/* drop-down list scroll bar */
+#define REP_SCROLL	NSPINS		/* rep_f: a scroll bar arrow held */
+
+/* the events the window gets; the mouse moves too while a list is open */
+#define EVMASK	(GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
+	GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ)
+
+/* a number being typed into a field */
+static int edit_f = -1;			/* the field, -1 none */
+static char edit_buf[6];
+static int edit_fresh;			/* the next digit replaces the number */
+
+/* the open drop-down list */
+static int drop_f = -1;			/* S_MON or S_ZONE, -1 closed */
+static int drop_top;			/* first item shown */
+static int drop_hl;			/* highlighted item */
+static int drop_drag = -1;		/* dragging the thumb: offset in it */
+
+/* an arrow held down repeats */
+static int rep_f = -1, rep_dir, rep_count;
+
+static int apply_drawn = -1;		/* Apply drawn enabled (1) or grey */
+
+static void draw_page(void);
+static void draw_button(int b);
+
+/* Apply turns grey or black only when that changes */
+static void update_apply(void)
+{
+	if (changed() != apply_drawn)
+		draw_button(B_APPLY);
+}
+
+static void zone_label(int z, char *buf, int size)
+{
+	int east = zones[z].east;
+
+	snprintf(buf, size, "(UTC%c%02d:00) %s", east < 0 ? '-' : '+',
+		east < 0 ? -east : east, zones[z].label);
+}
+
+static void field_string(int i, char *buf, int size)
+{
+	switch (i) {
+	case S_MON:	snprintf(buf, size, "%s", mon_names[dt_mon]); break;
+	case S_DAY:	snprintf(buf, size, "%d", dt_day); break;
+	case S_YEAR:	snprintf(buf, size, "%d", dt_year); break;
+	case S_HOUR:	snprintf(buf, size, "%d", dt_hour % 12 ? dt_hour % 12 : 12); break;
+	case S_MIN:	snprintf(buf, size, "%02d", dt_min); break;
+	case S_AMPM:	snprintf(buf, size, "%s", dt_hour < 12 ? "AM" : "PM"); break;
+	case S_ZONE:	zone_label(cur.zone, buf, size); break;
+	}
+}
+
+/* a small black triangle, pointing up or down, centred in a 16 wide box */
+static void triangle(int x, int y, int up)
+{
+	int k;
+
+	for (k = 0; k < 4; k++)
+		hline(C_BLACK, x + 8 - (up ? k : 3 - k), x + 8 + (up ? k : 3 - k), y + k);
+}
 
 static void small_arrow(int x, int y, int up)
 {
@@ -936,44 +998,57 @@ static void small_arrow(int x, int y, int up)
 		hline(C_BLACK, x + 4 + k, x + 9 - k, up ? y + 6 - k : y + 2 + k);
 }
 
-static void spinner(int i, const char *s)
+/* the white part of a field: its value, or the number being typed */
+static void field_text(int i)
+{
+	int x = spin_x[i], y = DT_Y0 + spin_y[i];
+	int iw = spin_w[i] - (IS_LIST(i) ? 20 : 18);
+	char buf[48];
+
+	fill(C_WHITE, x + 2, y + 2, iw, SPIN_H - 4);
+	if (i == edit_f && !edit_fresh) {
+		if (edit_buf[0])
+			text(C_BLACK, x + 5, y + 3, edit_buf);
+		vline(C_BLACK, x + 6 + text_width(edit_buf), y + 4, y + SPIN_H - 5);
+		return;
+	}
+	field_string(i, buf, sizeof(buf));
+	if (i == edit_f) {		/* selected: typing replaces it */
+		fill(themes[saved.theme].active, x + 3, y + 3, text_width(buf) + 4, SPIN_H - 6);
+		text(C_WHITE, x + 5, y + 3, buf);
+	} else
+		text(C_BLACK, x + 5, y + 3, buf);
+}
+
+/* the whole field: frame, value, and its arrows or drop-down button */
+static void draw_field(int i)
 {
 	int x = spin_x[i], y = DT_Y0 + spin_y[i], w = spin_w[i];
 
 	sunken(x, y, w, SPIN_H);
-	fill(C_WHITE, x + 2, y + 2, w - 4, SPIN_H - 4);
-	text(C_BLACK, x + 5, y + 3, s);
-	small_arrow(x + w - 16, y + 1, 1);
-	small_arrow(x + w - 16, y + 10, 0);
+	if (IS_LIST(i)) {
+		fill(C_FACE, x + w - 18, y + 2, 16, SPIN_H - 4);
+		raised(x + w - 18, y + 2, 16, SPIN_H - 4);
+		triangle(x + w - 18, y + 7, 0);
+	} else {
+		small_arrow(x + w - 16, y + 1, 1);
+		small_arrow(x + w - 16, y + 10, 0);
+	}
+	field_text(i);
 }
 
 static void draw_datetime_page(void)
 {
-	char buf[48];
-	const struct zone *z = &zones[cur.zone];
-	int east = z->east;
+	int i;
 
 	if (!dt_edited)
 		dt_from_clock();
 	text(C_BLACK, 20, DT_Y0 + 3, "Date:");
-	spinner(S_MON, mon_names[dt_mon]);
-	snprintf(buf, sizeof(buf), "%d", dt_day);
-	spinner(S_DAY, buf);
-	snprintf(buf, sizeof(buf), "%d", dt_year);
-	spinner(S_YEAR, buf);
-
 	text(C_BLACK, 20, DT_Y0 + 33, "Time:");
-	snprintf(buf, sizeof(buf), "%d", dt_hour % 12 ? dt_hour % 12 : 12);
-	spinner(S_HOUR, buf);
 	text(C_BLACK, 118, DT_Y0 + 33, ":");
-	snprintf(buf, sizeof(buf), "%02d", dt_min);
-	spinner(S_MIN, buf);
-	spinner(S_AMPM, dt_hour < 12 ? "AM" : "PM");
-
 	text(C_BLACK, 20, DT_Y0 + 66, "Time zone:");
-	snprintf(buf, sizeof(buf), "(UTC%c%02d:00) %s", east < 0 ? '-' : '+',
-		east < 0 ? -east : east, z->label);
-	spinner(S_ZONE, buf);
+	for (i = 0; i < NSPINS; i++)
+		draw_field(i);
 	checkbox(20, DST_Y, cur.dst);
 	text(C_BLACK, 39, DST_Y, "Summer time (clock one hour ahead)");
 
@@ -985,6 +1060,15 @@ static void draw_datetime_page(void)
 	raised(NOW_X, NET_Y - 2, NOW_W, 23);
 	text(C_BLACK, NOW_X + (NOW_W - text_width("Set now")) / 2, NET_Y + 3, "Set now");
 	text(C_BLACK, 20, NET_Y + 40, dt_status);
+}
+
+/* the date and time fields show the clock again (it moved, or was set) */
+static void redraw_time_fields(void)
+{
+	int i;
+
+	for (i = S_MON; i <= S_AMPM; i++)
+		field_text(i);
 }
 
 static void spin(int i, int dir)
@@ -1018,10 +1102,409 @@ static void spin(int i, int dir)
 	dt_edited = 1;
 }
 
+/* ---------- typing a number into a field ---------- */
+
+static void commit_edit(void)
+{
+	int i = edit_f, n;
+
+	if (i < 0)
+		return;
+	edit_f = -1;
+	if (!edit_fresh && edit_buf[0]) {
+		n = atoi(edit_buf);
+		switch (i) {
+		case S_DAY:
+			if (n < 1)
+				n = 1;
+			if (n > days_in(dt_year, dt_mon))
+				n = days_in(dt_year, dt_mon);
+			dt_day = n;
+			break;
+		case S_YEAR:
+			if (n < 100)		/* "26" is 2026 */
+				n += 2000;
+			if (n < 2000)
+				n = 2000;
+			if (n > 2099)
+				n = 2099;
+			dt_year = n;
+			if (dt_day > days_in(dt_year, dt_mon)) {
+				dt_day = days_in(dt_year, dt_mon);
+				field_text(S_DAY);
+			}
+			break;
+		case S_HOUR:
+			if (n > 23)
+				n = 23;
+			if (n == 0 || n > 12)	/* 0-23 as on a 24 hour clock */
+				dt_hour = n;
+			else			/* 1-12 keeps AM or PM */
+				dt_hour = n % 12 + (dt_hour >= 12 ? 12 : 0);
+			field_text(S_AMPM);
+			break;
+		case S_MIN:
+			dt_min = n > 59 ? 59 : n;
+			break;
+		}
+		dt_edited = 1;
+	}
+	field_text(i);
+	update_apply();
+}
+
+/* click in a number: it is selected, and typing replaces it */
+static void start_edit(int i)
+{
+	commit_edit();
+	if (!dt_edited)
+		dt_from_clock();
+	edit_f = i;
+	edit_fresh = 1;
+	edit_buf[0] = '\0';
+	field_text(i);
+}
+
+static void cancel_edit(void)
+{
+	int i = edit_f;
+
+	edit_f = -1;
+	if (i >= 0)
+		field_text(i);
+}
+
+/* a key while typing a number; 1 if it was used */
+static int edit_key(int ch)
+{
+	static const char next[NSPINS] = { 0, S_YEAR, S_HOUR, S_MIN, S_DAY, 0, 0 };
+	int i = edit_f, len;
+
+	if (i < 0)
+		return 0;
+	len = strlen(edit_buf);
+	if (ch >= '0' && ch <= '9') {
+		if (edit_fresh) {
+			edit_fresh = 0;
+			len = 0;
+		}
+		if (len < (i == S_YEAR ? 4 : 2)) {
+			edit_buf[len] = ch;
+			edit_buf[len + 1] = '\0';
+		}
+		field_text(i);
+		return 1;
+	}
+	switch (ch) {
+	case MWKEY_BACKSPACE:
+	case 127:
+		if (edit_fresh) {		/* clears the number */
+			edit_fresh = 0;
+			edit_buf[0] = '\0';
+		} else if (len)
+			edit_buf[len - 1] = '\0';
+		field_text(i);
+		return 1;
+	case MWKEY_ENTER:
+	case '\n':
+		commit_edit();
+		return 1;
+	case MWKEY_TAB:
+		commit_edit();
+		start_edit(next[i]);
+		return 1;
+	case MWKEY_ESCAPE:
+		cancel_edit();
+		return 1;
+	case MWKEY_UP:
+	case MWKEY_DOWN:
+		commit_edit();
+		spin(i, ch == MWKEY_UP ? 1 : -1);
+		start_edit(i);
+		if (i == S_HOUR)
+			field_text(S_AMPM);
+		field_text(S_DAY);
+		update_apply();
+		return 1;
+	}
+	return 0;
+}
+
+/* ---------- drop-down lists (month, time zone) ---------- */
+
+static int drop_n(void)
+{
+	return drop_f == S_MON ? 12 : NZONES;
+}
+
+static int drop_rows(void)
+{
+	return drop_f == S_MON ? 12 : 10;
+}
+
+/* the list's box, just under its field */
+static void drop_box(int *x, int *y, int *w, int *h)
+{
+	*x = spin_x[drop_f];
+	*y = DT_Y0 + spin_y[drop_f] + SPIN_H;
+	*w = spin_w[drop_f];
+	*h = drop_rows() * ROW_H + 2;
+}
+
+static int drop_sb(void)		/* scroll bar width, 0 if all fit */
+{
+	return drop_n() > drop_rows() ? SB_W : 0;
+}
+
+static void drop_row(int k)
+{
+	int x, y, w, h;
+	char buf[48];
+	int on = (k == drop_hl);
+
+	if (k < drop_top || k >= drop_top + drop_rows())
+		return;
+	drop_box(&x, &y, &w, &h);
+	y += 1 + (k - drop_top) * ROW_H;
+	if (drop_f == S_MON)
+		snprintf(buf, sizeof(buf), "%s", mon_names[k]);
+	else
+		zone_label(k, buf, sizeof(buf));
+	fill(on ? themes[saved.theme].active : C_WHITE, x + 1, y, w - 2 - drop_sb(), ROW_H);
+	text(on ? C_WHITE : C_BLACK, x + 4, y, buf);
+}
+
+/* thumb position and size in the scroll bar's track */
+static void drop_thumb(int *ty, int *th, int *tp, int *tl)
+{
+	int x, y, w, h, n = drop_n(), rows = drop_rows();
+
+	drop_box(&x, &y, &w, &h);
+	*ty = y + 1 + SB_W;
+	*th = h - 2 - 2 * SB_W;
+	*tl = *th * rows / n;
+	if (*tl < 8)
+		*tl = 8;
+	*tp = *ty + (*th - *tl) * drop_top / (n - rows);
+}
+
+static void drop_scrollbar(void)
+{
+	int x, y, w, h, sx, ty, th, tp, tl;
+
+	if (!drop_sb())
+		return;
+	drop_box(&x, &y, &w, &h);
+	sx = x + w - 1 - SB_W;
+	fill(C_FACE, sx, y + 1, SB_W, SB_W);
+	raised(sx, y + 1, SB_W, SB_W);
+	triangle(sx, y + 6, 1);
+	fill(C_FACE, sx, y + h - 1 - SB_W, SB_W, SB_W);
+	raised(sx, y + h - 1 - SB_W, SB_W, SB_W);
+	triangle(sx, y + h - 1 - SB_W + 6, 0);
+	drop_thumb(&ty, &th, &tp, &tl);
+	fill(C_WHITE, sx, ty, SB_W, th);
+	fill(C_FACE, sx, tp, SB_W, tl);
+	raised(sx, tp, SB_W, tl);
+}
+
+static void drop_rows_draw(void)
+{
+	int k;
+
+	for (k = drop_top; k < drop_top + drop_rows(); k++)
+		drop_row(k);
+}
+
+static void drop_scroll_to(int top)
+{
+	int max = drop_n() - drop_rows();
+
+	if (top > max)
+		top = max;
+	if (top < 0)
+		top = 0;
+	if (top == drop_top)
+		return;
+	drop_top = top;
+	drop_rows_draw();
+	drop_scrollbar();
+}
+
+static void open_drop(int f)
+{
+	int x, y, w, h;
+
+	commit_edit();
+	if (!dt_edited)
+		dt_from_clock();
+	drop_f = f;
+	drop_hl = f == S_MON ? dt_mon : cur.zone;
+	drop_top = drop_hl - drop_rows() / 2;	/* the chosen item in the middle */
+	if (drop_top > drop_n() - drop_rows())
+		drop_top = drop_n() - drop_rows();
+	if (drop_top < 0)
+		drop_top = 0;
+	drop_box(&x, &y, &w, &h);
+	box3d(x, y, w, h, C_BLACK, C_BLACK);
+	drop_rows_draw();
+	drop_scrollbar();
+	GrSelectEvents(win, EVMASK | GR_EVENT_MASK_MOUSE_MOTION);
+}
+
+/* close the list without painting (another page is coming) */
+static void drop_forget(void)
+{
+	if (drop_f < 0)
+		return;
+	drop_f = -1;
+	drop_drag = -1;
+	GrSelectEvents(win, EVMASK);
+}
+
+/* close the list and paint what it covered */
+static void close_drop(void)
+{
+	int f = drop_f, b;
+
+	drop_forget();
+	draw_page();
+	if (f == S_ZONE) {	/* the time zone list reaches the buttons */
+		raised(PANEL_X, PANEL_Y, PANEL_W, PANEL_H);
+		fill(C_FACE, 0, PANEL_Y + PANEL_H, WIN_W, WIN_H - PANEL_Y - PANEL_H);
+		for (b = 0; b < 3; b++)
+			draw_button(b);
+	}
+}
+
+static void drop_pick(int k)
+{
+	if (drop_f == S_MON) {
+		dt_mon = k;
+		if (dt_day > days_in(dt_year, dt_mon))
+			dt_day = days_in(dt_year, dt_mon);
+		dt_edited = 1;
+	} else
+		cur.zone = k;
+	close_drop();
+	update_apply();
+}
+
+static void drop_highlight(int k)
+{
+	int old = drop_hl;
+
+	if (k < 0)
+		k = 0;
+	if (k >= drop_n())
+		k = drop_n() - 1;
+	if (k == old)
+		return;
+	drop_hl = k;
+	if (k < drop_top)
+		drop_scroll_to(k);
+	else if (k >= drop_top + drop_rows())
+		drop_scroll_to(k - drop_rows() + 1);
+	drop_row(old);
+	drop_row(k);
+}
+
+/* item under the pointer, or -1 */
+static int drop_item_at(int px, int py)
+{
+	int x, y, w, h;
+
+	drop_box(&x, &y, &w, &h);
+	if (!in_rect(px, py, x + 1, y + 1, w - 2 - drop_sb(), h - 2))
+		return -1;
+	return drop_top + (py - y - 1) / ROW_H;
+}
+
+static void drop_click(int px, int py)
+{
+	int x, y, w, h, sx, ty, th, tp, tl, k;
+
+	drop_box(&x, &y, &w, &h);
+	k = drop_item_at(px, py);
+	if (k >= 0) {
+		drop_pick(k);
+		return;
+	}
+	sx = x + w - 1 - SB_W;
+	if (drop_sb() && in_rect(px, py, sx, y + 1, SB_W, h - 2)) {
+		drop_thumb(&ty, &th, &tp, &tl);
+		if (py < ty || py >= ty + th) {	/* an arrow: held, it repeats */
+			rep_f = REP_SCROLL;
+			rep_dir = py < ty ? -1 : 1;
+			rep_count = 0;
+			drop_scroll_to(drop_top + rep_dir);
+		} else if (py < tp)
+			drop_scroll_to(drop_top - drop_rows());
+		else if (py >= tp + tl)
+			drop_scroll_to(drop_top + drop_rows());
+		else
+			drop_drag = py - tp;
+		return;
+	}
+	close_drop();		/* a click anywhere else closes it */
+}
+
+static void drop_motion(int px, int py)
+{
+	int ty, th, tp, tl, k, range = drop_n() - drop_rows();
+
+	if (drop_drag >= 0) {
+		drop_thumb(&ty, &th, &tp, &tl);
+		if (th > tl)
+			drop_scroll_to((int)(((long)(py - drop_drag - ty) * range +
+				(th - tl) / 2) / (th - tl)));
+		return;
+	}
+	k = drop_item_at(px, py);
+	if (k >= 0)
+		drop_highlight(k);
+}
+
+static void drop_key(int ch)
+{
+	switch (ch) {
+	case MWKEY_UP:		drop_highlight(drop_hl - 1); break;
+	case MWKEY_DOWN:	drop_highlight(drop_hl + 1); break;
+	case MWKEY_PAGEUP:	drop_highlight(drop_hl - drop_rows() + 1); break;
+	case MWKEY_PAGEDOWN:	drop_highlight(drop_hl + drop_rows() - 1); break;
+	case MWKEY_HOME:	drop_highlight(0); break;
+	case MWKEY_END:		drop_highlight(drop_n() - 1); break;
+	case MWKEY_ENTER:
+	case '\n':		drop_pick(drop_hl); break;
+	case MWKEY_ESCAPE:	close_drop(); break;
+	}
+}
+
+/* ---------- the rest of the page ---------- */
+
+/* an arrow or a value changed: paint only the fields that show it */
+static void spin_field(int i, int dir)
+{
+	int day = dt_day, hour = dt_hour;
+
+	if (edit_f >= 0)
+		commit_edit();
+	if (!dt_edited)
+		dt_from_clock();
+	spin(i, dir);
+	field_text(i);
+	if (dt_day != day && i != S_DAY)
+		field_text(S_DAY);
+	if ((dt_hour < 12) != (hour < 12))
+		field_text(S_AMPM);
+	update_apply();
+}
+
 static void set_now(void)
 {
 	int r;
 
+	commit_edit();
 	strcpy(dt_status, "Asking the internet for the time...");
 	fill(C_FACE, 16, NET_Y + 38, PANEL_W - 20, 16);
 	text(C_BLACK, 20, NET_Y + 40, dt_status);
@@ -1030,40 +1513,62 @@ static void set_now(void)
 	if (r == 0) {
 		strcpy(dt_status, "The clock was set from the internet.");
 		dt_edited = 0;
+		dt_from_clock();
+		redraw_time_fields();
 	} else if (r == 1)
 		strcpy(dt_status, "No answer. Is the network connected?");
 	else
 		snprintf(dt_status, sizeof(dt_status), "The time could not be set (%d).", r);
-	draw_page();
-	draw_button(B_APPLY);
+	fill(C_FACE, 16, NET_Y + 38, PANEL_W - 20, 16);
+	text(C_BLACK, 20, NET_Y + 40, dt_status);
+	update_apply();
 }
 
-/* a click on the Date & Time page: 1 if a choice changed */
-static int datetime_click(int x, int y)
+/* a click on the Date & Time page */
+static void datetime_click(int x, int y)
 {
-	int i, sx, sy;
+	int i, fx, fy, fw;
 
 	for (i = 0; i < NSPINS; i++) {
-		sx = spin_x[i] + spin_w[i] - 16;
-		sy = DT_Y0 + spin_y[i];
-		if (in_rect(x, y, sx, sy, 16, SPIN_H)) {
-			spin(i, y < sy + SPIN_H / 2 ? 1 : -1);
-			return 1;
-		}
+		fx = spin_x[i];
+		fy = DT_Y0 + spin_y[i];
+		fw = spin_w[i];
+		if (!in_rect(x, y, fx, fy, fw, SPIN_H))
+			continue;
+		if (IS_LIST(i)) {
+			open_drop(i);
+		} else if (x >= fx + fw - 16) {	/* the arrows; held, they repeat */
+			rep_f = i;
+			rep_dir = y < fy + SPIN_H / 2 ? 1 : -1;
+			rep_count = 0;
+			spin_field(i, rep_dir);
+		} else if (i == S_AMPM)
+			spin_field(i, 1);
+		else
+			start_edit(i);
+		return;
 	}
+	commit_edit();
 	if (in_rect(x, y, 16, DST_Y - 2, 260, 17)) {
 		cur.dst = !cur.dst;
-		return 1;
-	}
-	if (in_rect(x, y, NOW_X, NET_Y - 2, NOW_W, 23)) {
+		checkbox(20, DST_Y, cur.dst);
+	} else if (in_rect(x, y, NOW_X, NET_Y - 2, NOW_W, 23)) {
 		set_now();
-		return 0;
-	}
-	if (in_rect(x, y, 16, NET_Y - 2, 240, 32)) {
+	} else if (in_rect(x, y, 16, NET_Y - 2, 240, 32)) {
 		cur.net = !cur.net;
-		return 1;
+		checkbox(20, NET_Y, cur.net);
 	}
-	return 0;
+	update_apply();
+}
+
+/* held arrow: called again and again while the button is down */
+static void repeat_tick(void)
+{
+	if (rep_f == REP_SCROLL) {
+		if (drop_f >= 0)
+			drop_scroll_to(drop_top + rep_dir);
+	} else if (rep_f >= 0 && page == P_DATETIME)
+		spin_field(rep_f, rep_dir);
 }
 
 /* ---------- frame: tabs, panel, buttons ---------- */
@@ -1123,6 +1628,9 @@ static void draw_button(int b)
 {
 	int x = btn_x(b), down = (b == btn_down);
 	int grey = (b == B_APPLY && !changed());
+
+	if (b == B_APPLY)
+		apply_drawn = !grey;
 	const char *s = btn_labels[b];
 	int tx = x + (BTN_W - text_width(s)) / 2 + down;
 	int ty = BTN_Y + 5 + down;
@@ -1171,6 +1679,8 @@ static void set_page(int p)
 {
 	if (p < 0 || p >= NPAGES || p == page)
 		return;
+	commit_edit();
+	drop_forget();
 	page = p;
 	draw_tabs();
 	draw_panel();
@@ -1221,8 +1731,7 @@ static void page_click(int x, int y)
 				cur.mouse = i;
 		break;
 	case P_DATETIME:
-		if (datetime_click(x, y))
-			choice_changed();
+		datetime_click(x, y);
 		return;
 	}
 	if (memcmp(&old, &cur, sizeof(cur)))
@@ -1241,7 +1750,9 @@ static void page_key(int dir)
 	case P_COLORS:	v = &cur.theme;	n = NTHEMES;	break;
 	case P_TERMINAL: v = &cur.look;	n = 3;		break;
 	case P_MOUSE:	v = &cur.mouse;	n = 3;		break;
-	case P_DATETIME: v = &cur.zone;	n = NZONES;	break;
+	case P_DATETIME:	/* the time zone, without painting the page */
+		spin_field(S_ZONE, dir);
+		return;
 	}
 	if (*v + dir < 0 || *v + dir >= n)
 		return;
@@ -1251,6 +1762,7 @@ static void page_key(int dir)
 
 static void button_action(int b)
 {
+	commit_edit();
 	if (b == B_APPLY && !changed())
 		return;
 	if (b != B_CANCEL && changed())
@@ -1269,6 +1781,10 @@ static void button_down(int x, int y)
 {
 	int b, w;
 
+	if (drop_f >= 0) {		/* an open list takes the click */
+		drop_click(x, y);
+		return;
+	}
 	for (b = 0; b < NPAGES; b++) {
 		/*
 		 * tab_x() first, on its own: the order a call's arguments
@@ -1284,6 +1800,7 @@ static void button_down(int x, int y)
 	}
 	for (b = 0; b < 3; b++)
 		if (in_rect(x, y, btn_x(b), BTN_Y, BTN_W, BTN_H)) {
+			commit_edit();
 			if (b == B_APPLY && !changed())
 				return;
 			btn_down = b;
@@ -1361,28 +1878,36 @@ int main(int argc, char **argv)
 	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "Settings",
 		GR_ROOT_WINDOW_ID, (scr_w - WIN_W) / 2, (scr_h - 28 - WIN_H) / 2 - 10,
 		WIN_W, WIN_H, C_FACE);
-	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-		GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+	GrSelectEvents(win, EVMASK);
 	GrMapWindow(win);
 	GrSetFocus(win);
 
 	for (;;) {
 		/* exposures come in pieces: paint once they have all arrived */
-		if (dirty)
+		if (rep_f >= 0)		/* an arrow held down: first wait, then repeat */
+			GrGetNextEventTimeout(&ev, rep_count ? 70L : 400L);
+		else if (dirty)
 			GrGetNextEventTimeout(&ev, 20L);
-		else if (page == P_DATETIME && !dt_edited)
+		else if (page == P_DATETIME && !dt_edited && edit_f < 0 && drop_f < 0)
 			GrGetNextEventTimeout(&ev, 1000L);	/* the clock moves */
 		else
 			GrGetNextEvent(&ev);
 		switch (ev.type) {
 		case GR_EVENT_TYPE_TIMEOUT:
-			if (dirty)
+			if (rep_f >= 0) {
+				rep_count++;
+				repeat_tick();
+			}
+			if (dirty) {
+				if (drop_f >= 0)
+					drop_forget();	/* the repaint covers it */
 				draw_all();
-			else if (page == P_DATETIME && !dt_edited) {
+			} else if (page == P_DATETIME && !dt_edited && edit_f < 0 &&
+			    drop_f < 0 && rep_f < 0) {
 				int m = dt_min;
 				dt_from_clock();
 				if (m != dt_min)
-					draw_page();
+					redraw_time_fields();
 			}
 			dirty = 0;
 			break;
@@ -1394,10 +1919,26 @@ int main(int argc, char **argv)
 			button_down(ev.button.x, ev.button.y);
 			break;
 		case GR_EVENT_TYPE_BUTTON_UP:
+			rep_f = -1;
+			drop_drag = -1;
 			button_up(ev.button.x, ev.button.y);
 			break;
+		case GR_EVENT_TYPE_MOUSE_MOTION:
+			if (drop_f >= 0)
+				drop_motion(ev.mouse.x, ev.mouse.y);
+			break;
 		case GR_EVENT_TYPE_KEY_DOWN:
+			if (drop_f >= 0) {
+				drop_key(ev.keystroke.ch);
+				break;
+			}
+			if (edit_key(ev.keystroke.ch))
+				break;
 			switch (ev.keystroke.ch) {
+			case MWKEY_TAB:		/* type into the date and time */
+				if (page == P_DATETIME)
+					start_edit(S_DAY);
+				break;
 			case MWKEY_LEFT:	set_page(page - 1); break;
 			case MWKEY_RIGHT:	set_page(page + 1); break;
 			case MWKEY_UP:		page_key(-1); break;
