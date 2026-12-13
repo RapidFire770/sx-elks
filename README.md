@@ -317,11 +317,6 @@ tools/elks-remote.py 192.168.1.50 get /bootopts bootopts.txt
 
 Set `ELKS_PASS` if root has a password.
 
-## License
-
-ELKS and Microwindows are under their own licenses (GPL and MPL/GPL).
-Our own files are under the GPL v2, the same as ELKS.
-
 ## nettime
 
 `nettime [-n] [-q] [host]` (in `src/nettime/`) sets the clock from the
@@ -330,3 +325,8 @@ internet. ELKS's network stack gives programs TCP only, so it can't use NTP
 `/etc/nettime.host`) for its header and reads the `Date:` line, which is UTC
 to the second, then writes the hardware clock with `clock -w -u`. The
 desktop runs it at start when the network is up (Settings > Date & Time).
+
+## License
+
+ELKS and Microwindows are under their own licenses (GPL and MPL/GPL).
+Our own files are under the GPL v2, the same as ELKS.

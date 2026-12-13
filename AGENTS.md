@@ -379,8 +379,8 @@ panic.
   happen right after Josh merges. Say so in the PR when that is the case.
 - Small, focused PRs with a user-level summary of what changed and how it
   was tested (preview, QEMU, or laptop).
-- **Todo list.** Josh keeps `Todo-List.md` in his project folder (not in
-  this repo), with sections Bugs / Features / Performance / Architectural
+- **Todo list.** Josh keeps `docs/Todo-List.md` in this repo, with sections 
+  Bugs / Features / Performance / Architectural / Other Items
   Changes and `- [ ]` / `- [x]` items. He adds items himself. When an item
   is finished, tick it and add an indented sub-bullet
   `- Done YYYY-MM-DD (PR n): what changed, how it was checked.` Use
