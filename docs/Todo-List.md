@@ -11,31 +11,34 @@
 
 ## Features and Software:
 ### OS
-- [ ] A way to keep our kernel up to date with the main ELKS operating system release. Once we can do that have the laptops store be able to do the update but with a warning to the user that if anything goes wrong the card will require re-flashing so they should make sure their files are backed up before updating.
-- [ ] On a fresh CF card flash at boot have the user create a username and password. Possible login screen for making and logging in as multiple users.
-    - Prompt user for their password for sudo when needed to modify or install things they don't have permission for.
-    - They need to be able to create and store files and folders in the data partition without needing sudo permissions.
-    - Settings option / user tab where they can see their user info and change their password.
+- [ ] Look into a way to keep our kernel up to date when new versions are published to the main ELKS operating system release.
+- [ ] The laptops store will be able to do the update the kernel along with all other software we change and make, but it will have a warning to the user that if anything goes wrong the card will require re-flashing so they should make sure their files are backed up before updating.
 - [ ] Default wallpaper in new builds to the logo wallpaper as it gives the best performance of the image based backgrounds.
 - [ ] Able to set the home / default folder to open to in the file manager 
 - [ ] Trashcan to show on the desktop icon when items are in it and allow the user to right click and empty from the icon. 
-- [ ] Software store and CF card flash tool to allow choosing between nightly build or stable releases once we have a stable release.
+- [ ] Look into support the USB port for storage if it doesn't already work so it the user can more easily move files to and from the laptop.
+- [ ] A backup and restore tool for the users OS settings and files. Can backup to a mounted USB or to a configured software store server that is online.
 - [ ] Programs installed from the store can provide their own desktop and menu icon.
 - [ ] Start menu can have sub categories for programs (Games, Office, Development, Accessories, etc.)
     - The software store should sort installable programs into these categories.
 - [ ] Check into the audio support for the sound chip.
     - Making music player installable from the store app.
     - Possibility of some simple sound effects for the desktop that can make use of the laptops sound. Example: a sound for when an error message occurs or the confirmation for file deletion.
-- [ ] Support the USB port for storage so it the user can more easily move files to and from the laptop.
 - [ ] Print server that runs on a local network PC like the Software Store. Detects connected printers on the PC and software on the Book386 can send a document and its print settings to the server and it will then print it.
 
-### Software Store - New Software 
+### Software Store - New Software
 - [ ] Office (Word Processor, Spread Sheets)
 - [ ] Image Editor / Paint Program (Not sure how well this can work with the way the desktop enviroment currently does major screen redrawing / refreshing)
 - [ ] Simple web browser that can search using https://frogfind.com or our own similar hosted web search tool that converts webpages down to a readable state on the laptop.
-- [ ] A backup and restore tool for the users OS settings and files. Can backup to a mounted USB or to a configured software store server that is online.
 
 ## Other Items:
 - [ ] Screenshots for the README
 - [ ] Check into how ELKS BASIC works and document it. I cannot figure out how to write and run any programs as it doesn't seem to work anything like the C64 BASIC I have knowledge of. Once I have the BASIC program open I cannot exit it with typing exit or quit and using CTRL+C doesn't work either. So when in the desktop I have to hit the X on the title bar of the terminal application but if I am at the # prompt I have to force a reboot to get back to a working system.
 - [ ] Possibly merge the store server, print server and web search tool into one piece of software that the user can launch with whichever options enabled that they want to host.
+
+## Less important - To be done at a later time
+- [ ] Software store and CF card flash tool to allow choosing between nightly build or stable releases once we have a stable release.
+- [ ] On a fresh CF card flash at boot have the user create a username and password. Possible login screen for making and logging in as multiple users.
+    - Prompt user for their password for sudo when needed to modify or install things they don't have permission for.
+    - They need to be able to create and store files and folders in the data partition without needing sudo permissions.
+    - Settings option / user tab where they can see their user info and change their password.
