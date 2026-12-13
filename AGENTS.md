@@ -46,6 +46,7 @@ The repo is public. Our own files are GPL v2 (like ELKS).
 | `tools/expand-card.sh` | Adds the FAT32 data partition after the 64 MB ELKS partition. |
 | `tools/fetch-image.sh` | Downloads the nightly into the 86Box VM (defaults to the real-mode image). |
 | `tools/mkpkg.sh` | Makes an `sxpkg` package (`app.txt`, `bin/`, `lib/`). |
+| `tools/cloud-toolchain.sh` | Builds ia16-elf-gcc where ELKS's `tools/build.sh` can't download its sources (cloud containers): same commits, fetched with git, system GMP/MPFR/MPC. |
 | `tools/store-server.py` | LAN server for the Store (port 8386); `--github` pulls the nightly packages, including System Update. |
 | `tools/elks-remote.py` | Runs commands on / copies files to a networked SX-ELKS machine over telnet + FTP. |
 | `tests/qemu-harness.py` | Boots an image headless in QEMU; sends keys, takes screenshots, captures ttyS0. |
@@ -96,7 +97,7 @@ Branch builds also run CI (artifacts only; no release upload).
 On Linux (Ubuntu 22.04 is what CI uses):
 
 ```sh
-sudo apt-get install texinfo libncurses5-dev libelf-dev ncompress nasm
+sudo apt-get install texinfo libncurses5-dev libelf-dev ncompress nasm xxd
 ./build.sh                  # first run also builds ia16-elf-gcc
 ./build.sh image            # rebuild only the image after editing overlay/ or src/
 SX_VARIANT=rm ./build.sh    # real-mode image
@@ -125,6 +126,12 @@ Things the build relies on:
 - `icons.h`, `fileicons.h` and the `.sxw` wallpapers are generated but kept
   in git, so the build needs no Python or Pillow. Regenerate and commit
   them together with the generator change.
+- Our programs install into `elkscmd/rootfs_template`. `build.sh` removes
+  them (`git clean` there) before ELKS's `make all`, whose 1440K floppy
+  image they would overflow; that is what lets `./build.sh image` and
+  repeat builds work in the same tree.
+- Without `xxd`, `bootblocks/mbr_autogen.c` is left empty and a later run
+  fails in `makeboot.c`; install `xxd`, then delete `bootblocks/mbr.bin`.
 - New programs must be added to `src/<dir>/Makefile`'s `install` target,
   and to the System Update list in `tools/post-install.sh` if the Store
   should update them.
@@ -211,6 +218,10 @@ These each cost a debugging session. Check new code against them.
   ones don't see it as a click.
 - `nxterm` wraps `GrText`/`GrFillRect`/`GrSetGCForeground` in `sh_` macros.
   To draw into another window from nxterm code, call `(GrText)(...)`.
+- ELKS text programs are written for the ELKS console's `ESC[...m`, not
+  xterm's: there 39 and 49 reset both colours and anything unknown resets,
+  and ELKS curses sends `ESC[1;0;0m` before each character. `nxterm`
+  copies the console (`patches/microwindows/0022`); keep it that way.
 - Repaint only what an exposure uncovered (`sxpaint.h`). Whole-window
   repaints per exposure are visibly slow on a 386SX/40.
 - Window-manager close box: its rectangle in `nxPaintNCArea` must match the
@@ -229,6 +240,10 @@ These each cost a debugging session. Check new code against them.
 - Keyboard (`kbd_tty`): no modifier state, no F-keys or PgUp/PgDn.
   Backspace is 8, Delete is 127, Home/End work, Ctrl+letter is the control
   code. **Ctrl+A quits Nano-X**, so don't bind it in apps.
+- Kernel code size: the real-mode kernel's near code is 64,704 of its
+  65,536 bytes (`Kernel is ... B code` in the build log; PM is 61,072).
+  Put new kernel code in far text: `FARPROC` (`linuxmt/init.h`), or
+  `FATPROC` in the FAT code.
 - Kernel limits that matter more than RAM: process slots (20 on PM), the
   ~49 KB kernel heap shared by tasks, inodes, L1 cache and sockets
   (`task=32` panics at boot with "No buf mem"), `MAX_POLLFD`, and
@@ -244,7 +259,14 @@ These each cost a debugging session. Check new code against them.
 - `/bootopts` is at most 1023 bytes and init takes at most 12 environment
   variables, so new options stay commented out by default.
 - `/data` is FAT: names are 8.3 and show lower case. Package ids are 8
-  characters at most.
+  characters at most. ELKS writes only 8.3 names; it reads long names
+  (cut to 14 characters). Renaming or moving a file drops its long name.
+  Upstream `rename()` was link + unlink, which FAT and folders can't do;
+  `patches/elks/0019` adds a real rename for both.
+- ELKS FAT writes only the first FAT copy and never updates the FAT32 free
+  cluster count, so `fsck.fat -n` always reports "FATs differ" and "Free
+  cluster summary wrong". Those two are normal; anything else is not.
+- ELKS `printf("%.0f")` prints a trailing point (`84.`).
 - ELKS programs get TCP only from ktcp (no UDP, so no NTP). No TLS.
 - Ctrl+Alt+Del is an immediate reset with no sync. Don't tell users to use
   it as a way out; Ctrl+A leaves the desktop, Ctrl+Alt+Backspace is the
@@ -254,9 +276,10 @@ These each cost a debugging session. Check new code against them.
 
 - `settimeofday` works inside a cloud container: a host test of `nettime`
   can change the container's clock.
-- A >64 MB disk in QEMU needs
-  `-device ide-hd,cyls=N,heads=16,secs=63,bios-chs-trans=none` or the MBR
-  loader fails with `ELKS....3!`.
+- A >64 MB disk in QEMU needs `-drive file=F,format=raw,if=none,id=d0
+  -device ide-hd,drive=d0,bus=ide.0,unit=0,cyls=N,heads=16,secs=63,bios-chs-trans=none`
+  (N = 520 for 256 MB) or the MBR loader fails with `ELKS....3!`. Without
+  `bus=ide.0,unit=0` the PM kernel's ATA driver doesn't find the disk.
 
 ## Testing
 
@@ -278,7 +301,12 @@ levels, from fastest to most trusted:
    - Network: `-netdev user,id=n0 -device ne2k_isa,netdev=n0,iobase=0x300,irq=9`;
      the host is `10.0.2.2` (Store server at `10.0.2.2:8386`).
    - A card with `/data`: copy the image, `truncate -s 256M`, run
-     `tools/expand-card.sh FILE`, boot with the `ide-hd` geometry above.
+     `tools/expand-card.sh FILE` (needs `sfdisk`, from `fdisk`), boot with
+     the `ide-hd` geometry above. Put files with PC-style long names on it
+     with mtools: `mcopy -i FILE@@$((131040*512)) a.txt "::My Notes.txt"`.
+     Check it afterwards with `fsck.fat -n` on the partition (`dd
+     skip=131040`) and `mfsck` (built in `work/elks/elks/tools/bin`) on the
+     root partition.
    - QEMU's mouse is imprecise (acceleration). Prefer the keyboard
      (Ctrl+Esc, arrows, Enter) or check the pointer with a screenshot
      before clicking. `mouse_move 0 0 -1` is wheel down, `+1` up.
@@ -375,8 +403,10 @@ panic.
   needs a new PR (restart the branch from the latest `main`).
 - Wait for the branch's CI to go green before calling a PR ready.
 - Branch CI artifacts may not be downloadable from a cloud container; the
-  `nightly` release assets are. So QEMU checks of the final image often
-  happen right after Josh merges. Say so in the PR when that is the case.
+  `nightly` release assets are. Build the branch's image in the container
+  instead (see the notes for AI agents) and check it in QEMU before the PR.
+  If that wasn't possible, the QEMU check happens right after Josh merges;
+  say so in the PR.
 - Small, focused PRs with a user-level summary of what changed and how it
   was tested (preview, QEMU, or laptop).
 - **Todo list.** Josh keeps `docs/Todo-List.md` in this repo, with sections 
@@ -403,10 +433,14 @@ panic.
 
 ## Notes for AI agents in cloud containers
 
-- The cloud container usually can't build the image: the ia16 toolchain
-  needs sources from hosts the proxy blocks. Builds run in CI. Do GUI work
-  in the host preview and whole-system checks on the `nightly` image in
-  QEMU (`apt-get install qemu-system-x86`).
+- The container can build both images. ELKS's `tools/build.sh` can't (the
+  proxy blocks ftp.gnu.org and GitHub archive downloads), so build the
+  compiler with `tools/cloud-toolchain.sh` first (about 10 minutes; the
+  packages it needs are in its header), then `./build.sh` and
+  `SX_VARIANT=rm ./build.sh` (a few minutes each). Never let `build.sh`
+  run ELKS's toolchain step here: its download loop retries forever.
+  Then test the branch's image in QEMU (`apt-get install qemu-system-x86`)
+  before the PR; GUI layout work is still quickest in the host preview.
 - Fetch release assets with `gh api` / the release download URL; branch CI
   artifacts are usually blocked.
 - A blobless clone of `ghaerr/elks` works for reading upstream; `git grep`

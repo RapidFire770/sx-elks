@@ -2,3 +2,14 @@ work/
 out/
 *.ppm
 __pycache__/
+# programs built by build.sh in src/
+src/*/*.o
+src/fputest/fputest
+src/nettime/nettime
+src/nicinfo/nicinfo
+src/sxpkg/sxpkg
+src/sxdesk/sxdesk
+src/sxdesk/sxfiles
+src/sxdesk/sxfract
+src/sxdesk/sxset
+src/sxdesk/sxstore

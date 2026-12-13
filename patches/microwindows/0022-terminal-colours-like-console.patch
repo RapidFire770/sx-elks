@@ -1,0 +1,244 @@
+SX-ELKS: Terminal shows colours the way the ELKS text console does
+
+Big Clock (ttyclock) and other ELKS text programs that use colours were
+unreadable in the Terminal: the whole background turned green. ELKS
+curses sends "ESC[1;0;0m" to reset before each character, then "ESC[7m"
+and "ESC[39;42m". nxterm only acted on values that were not 0, so the
+reset did nothing; it also never handled 39 or 49 (wrong ranges in the
+switch), and reverse mode stayed on.
+
+Now every value of ESC[...m is used in order (up to 8), the same way the
+console does it: 30-37 and 40-47 set the colours, 90-97 bright text, 1
+bright text, 7 swaps text and background (27 swaps back), 8 hides, and
+0, 39, 49 and anything else go back to the Terminal's own colours (the
+console resets both colours on 39 and 49, and ttyclock relies on that).
+The colours are tracked in nxterm instead of asking the server with
+GrGetGCInfo after every ESC[...m, which was a round trip per character
+for these programs.
+
+ESC[?25l now keeps the cursor off until ESC[?25h (it was hidden once and
+drawn again at the next key or output, and ESC[?25h drew an extra XOR
+block), so full-screen programs don't show a stray block.
+
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index e85c49a..2af70f4 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -881,86 +881,60 @@ pos_yaxis(int c)
+         cury = scrolltop - 1;
+ }
+ 
++/*
++ * SX-ELKS: colours work as on the ELKS text console, which is what ELKS
++ * programs (ttyclock, fm, ...) are written for: 30-37 and 40-47 set the
++ * text and background colours, 90-97 bright text, 1 makes the text
++ * bright, 7 swaps text and background, 8 hides the text, and 0, 39, 49
++ * and anything else go back to the terminal's own colours (the console
++ * resets both colours on 39 and 49, and ttyclock relies on that).
++ */
++static const GR_COLOR ansicolor[16] = {
++    BLACK, RED, GREEN, BROWN, BLUE, MAGENTA, CYAN, LTGRAY,
++    GRAY, LTRED, LTGREEN, YELLOW, LTBLUE, LTMAGENTA, LTCYAN, WHITE
++};
++
+ void
+ rendition(int escvalue)
+ {
+-    if (escvalue == 0) {                //reset to default
+-        GrSetGCForeground(gc1, stdforeground);
+-        GrSetGCBackground(gc1, stdbackground);
++    GR_COLOR fg = sh_fg, bg = sh_bg;
++    int     i;
++
++    if (escvalue >= 30 && escvalue <= 37)
++        fg = ansicolor[escvalue - 30];
++    else if (escvalue >= 40 && escvalue <= 47)
++        bg = ansicolor[escvalue - 40];
++    else if (escvalue >= 90 && escvalue <= 97)
++        fg = ansicolor[escvalue - 90 + 8];
++    else if (escvalue == 1) {           /* bold: the bright colour */
++        for (i = 0; i < 8; i++)
++            if (fg == ansicolor[i] && fg != stdforeground) {
++                fg = ansicolor[i + 8];
++                break;
++            }
++    } else if (escvalue == 4 || escvalue == 5) {
++        return;                         /* underline, blink: not shown */
++    } else if (escvalue == 7) {         /* inverse */
++        if (ReverseMode)
++            return;
++        fg = sh_bg;
++        bg = sh_fg;
++        ReverseMode = 1;
++    } else if (escvalue == 27) {        /* inverse off */
++        if (!ReverseMode)
++            return;
++        fg = sh_bg;
++        bg = sh_fg;
++        ReverseMode = 0;
++    } else if (escvalue == 8) {         /* hidden */
++        fg = bg;
++    } else {                            /* 0, 39, 49, others: the default */
++        fg = stdforeground;
++        bg = stdbackground;
+         ReverseMode = 0;
+-    } else if (escvalue == 7) {         //inverse
+-        if (!ReverseMode) {
+-            GrSetGCForeground(gc1, gi.background);
+-            GrSetGCBackground(gc1, gi.foreground);
+-            ReverseMode = 1;
+-        }
+-    } else if (escvalue == 27) {        //inverse off
+-        if (ReverseMode) {
+-            GrSetGCForeground(gc1, gi.foreground);
+-            GrSetGCBackground(gc1, gi.background);
+-            ReverseMode = 0;
+-        }
+-    } else if ((escvalue > 29) && (escvalue < 38)) {
+-        switch (escvalue) {
+-        case 30:
+-            GrSetGCForeground(gc1, BLACK);
+-            break;
+-        case 31:
+-            GrSetGCForeground(gc1, RED);
+-            break;
+-        case 32:
+-            GrSetGCForeground(gc1, GREEN);
+-            break;
+-        case 33:
+-            GrSetGCForeground(gc1, BROWN);
+-            break;
+-        case 34:
+-            GrSetGCForeground(gc1, BLUE);
+-            break;
+-        case 35:
+-            GrSetGCForeground(gc1, MAGENTA);
+-            break;
+-        case 36:
+-            GrSetGCForeground(gc1, CYAN);
+-            break;
+-        case 37:
+-            GrSetGCForeground(gc1, WHITE);
+-            break;
+-        case 39:
+-            GrSetGCForeground(gc1, stdforeground);
+-            break;
+-        }
+-    } else if ((escvalue > 39) && (escvalue < 49)) {
+-        switch (escvalue) {
+-        case 40:
+-            GrSetGCBackground(gc1, BLACK);
+-            break;
+-        case 41:
+-            GrSetGCBackground(gc1, RED);
+-            break;
+-        case 42:
+-            GrSetGCBackground(gc1, GREEN);
+-            break;
+-        case 43:
+-            GrSetGCBackground(gc1, BROWN);
+-            break;
+-        case 44:
+-            GrSetGCBackground(gc1, BLUE);
+-            break;
+-        case 45:
+-            GrSetGCBackground(gc1, MAGENTA);
+-            break;
+-        case 46:
+-            GrSetGCBackground(gc1, CYAN);
+-            break;
+-        case 47:
+-            GrSetGCBackground(gc1, WHITE);
+-            break;
+-        case 49:
+-            GrSetGCBackground(gc1, stdbackground);
+-            break;
+-        }
+     }
++    GrSetGCForeground(gc1, fg);
++    GrSetGCBackground(gc1, bg);
+ }
+ 
+ /* various ANSI control codes */
+@@ -971,6 +945,7 @@ esc100(unsigned char c)
+     char    buf[32];
+     //leave escstate = 10 till done.This states gets this function called.
+     static int escvalue1, escvalue2, escvalue3;
++    static int sgr[8], nsgr;    /* SX-ELKS: every value, for 'm' */
+     static char valuebuffer[3];
+     valuebuffer[2] = '\0';
+ 
+@@ -987,6 +962,15 @@ esc100(unsigned char c)
+         }
+         return;
+     } else if (c == ';') {
++        if (semicolonflag == 0)
++            nsgr = 0;
++        if (nsgr < 8)
++            sgr[nsgr++] = atoi(valuebuffer);
++        if (semicolonflag >= 2) {       /* more values than three */
++            valuebuffer[0] = '\0';
++            valuebuffer[1] = '\0';
++            return;
++        }
+         if (semicolonflag == 0) {
+             escvalue1 = atoi(valuebuffer);
+             semicolonflag++;
+@@ -1002,6 +986,10 @@ esc100(unsigned char c)
+         }
+     } else if (((c > '@') && (c < '[')) ||
+                ((c > 0x60) && (c < '{'))) { //is it a letter ?
++        if (semicolonflag == 0)
++            nsgr = 0;
++        if (nsgr < 8)
++            sgr[nsgr++] = atoi(valuebuffer);
+         if (semicolonflag == 0) {
+             escvalue1 = atoi(valuebuffer);
+             escvalue2 = 0;
+@@ -1285,15 +1273,19 @@ esc100(unsigned char c)
+          * may be more values, do just up to three here foreground colors run
+          * from 30 to 37, background from 40 to 47
+          */
+-        rendition(escvalue1);
+-        if (escvalue2 != 0)
+-            rendition(escvalue2);
+-        if (escvalue3 != 0)
+-            rendition(escvalue3);
++        /*
++         * SX-ELKS: every value in order, 0 too ("ESC[1;0;0m" is a reset,
++         * which ELKS curses sends before each character). The colours are
++         * kept here instead of asking the server for them each time.
++         */
++        for (y = 0; y < nsgr; y++)
++            rendition(sgr[y]);
++        nsgr = 0;
+         escvalue1 = 0;
+         escvalue2 = 0;
+         escvalue3 = 0;
+-        GrGetGCInfo(gc1, &gi);
++        gi.foreground = sh_fg;
++        gi.background = sh_bg;
+         break;
+ 
+     case 's':                  /* save cursor position */
+@@ -1316,15 +1308,17 @@ esc100(unsigned char c)
+     case 'h':                  /* enable private modes - e.g. wrap at end of line */
+         if (escvalue1 == 7)
+             wrap = 1;
+-        if (escvalue1 == 25)
+-            show_cursor();
++        if (escvalue1 == 25)    /* SX-ELKS: the cursor on again */
++            curon = 1;
+         break;
+ 
+     case 'l':                  /* disable private modes - e.g. wrap at end of line */
+         if (escvalue1 == 7)
+             wrap = 0;
+-        if (escvalue1 == 25)
++        if (escvalue1 == 25) {  /* SX-ELKS: off until ESC[?25h */
+             hide_cursor();
++            curon = 0;
++        }
+         break;
+ 
+     case 'n':                  /* DSR device status report */
