@@ -1485,6 +1485,34 @@ static void load_trash(int p)
 static void refresh(void);
 static void message(const char *title, const char *msg);
 
+/*
+ * The 8.3 name the FAT driver can write for a long name from a PC: spaces
+ * and extra dots go, 8 letters before the last dot and 3 after ("My
+ * Notes.txt" comes back as "MyNotes.txt"). ELKS writes no long names, and
+ * moving a file to the Trash drops its long name.
+ */
+static void short_name(char *out, const char *name)
+{
+	const char *dot = strrchr(name, '.'), *s;
+	int n = 0, k = 0;
+
+	if (dot == name)		/* ".name": no extension */
+		dot = NULL;
+	for (s = name; *s && s != dot && n < 8; s++)
+		if (*s != ' ' && *s != '.')
+			out[n++] = *s;
+	if (!n)
+		out[n++] = '_';
+	if (dot)
+		for (s = dot + 1; *s && k < 3; s++)
+			if (*s != ' ') {
+				if (!k++)
+					out[n++] = '.';
+				out[n++] = *s;
+			}
+	out[n] = '\0';
+}
+
 static void restore(int p)
 {
 	struct pane *pp = &panes[p];
@@ -1508,9 +1536,16 @@ static void restore(int p)
 		return;
 	}
 	if (rename(item, orig) < 0) {
-		snprintf(op_err, sizeof(op_err), "Can't put it back in %s", dir);
-		message("Trash", op_err);
-		return;
+		char sname[13];
+
+		/* a long name on the data disk: back under its short name */
+		short_name(sname, base(orig));
+		if (errno != EINVAL || join(orig, dir, sname) < 0 ||
+		    access(orig, F_OK) == 0 || rename(item, orig) < 0) {
+			snprintf(op_err, sizeof(op_err), "Can't put it back in %s", dir);
+			message("Trash", op_err);
+			return;
+		}
 	}
 	unlink(inf);
 	refresh();

@@ -164,6 +164,13 @@ hardware facts, pitfalls and the project's rules.
   Delete for Good, or File > Empty Trash. The `/tmp` RAM disk has no Trash,
   so Files says when a delete there can't be undone. Space in the Trash is
   only freed when it is emptied.
+- Rename and move work on the data partition and for folders
+  (`patches/elks/0019`): ELKS used to rename by making a link and removing
+  the old name, which FAT and folders can't do. ELKS writes only short
+  (8.3) names on FAT, so a file with a long name from a PC loses its long
+  name when it is renamed, moved or put in the Trash; Restore brings it back
+  under a short name ("My Notes.txt" comes back as "MyNotes.txt").
+  Files with long names from a PC can now also be deleted.
 - Every window gets Win95 colours and title bars (bold title, minimize and
   [X] buttons) from `patches/microwindows/0002-win95-window-look.patch` and
   `0004-win95-minimize.patch`. Programs that can be resized (Files, Text
@@ -176,6 +183,12 @@ hardware facts, pitfalls and the project's rules.
   width). Lines that scroll off the top are kept (about 300 lines, text only):
   scroll back with the scroll bar or the mouse wheel; a key or new output goes
   back to the bottom. Drag to select text, right-click for Copy and Paste.
+  Colours work the way the ELKS text console does them, so text programs
+  such as Big Clock (`ttyclock`) look the same as at the `#` prompt
+  (`patches/microwindows/0022`).
+- Calculator (`nxcalc`): click the buttons or type: digits, `.`, `+ - * /`
+  (also on the keypad), Enter or `=` for the result, Backspace to rub out a
+  digit, Esc, Delete or `C` to clear.
 
 The icons are pixel art drawn by `src/sxdesk/gen_icons.py`, which writes
 `icons.h` (one letter per pixel, so small fixes can be made by hand). The old

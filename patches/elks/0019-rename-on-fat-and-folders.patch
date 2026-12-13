@@ -1,0 +1,585 @@
+SX-ELKS: rename and move on FAT disks, and folders on the root disk
+
+ELKS's rename() was link() + unlink(). FAT has no links and MINIX refuses
+to link a directory, so nothing on /data could be renamed or moved (Files'
+Delete fell back to "Can't move ... to the Trash", Rename and Restore
+failed) and no folder on the root disk could be renamed or moved either.
+
+sys_rename still uses link + unlink when that works (files on MINIX). When
+link says EPERM it calls do_rename, which finds both directories, checks
+the move (same disk, not "." or "..", not a folder into itself or one of
+its own subfolders, walking ".." up from the new directory) and calls the
+file system:
+
+- minix_rename adds the new entry, clears the old one and, for a folder
+  moved to another directory, points its ".." at the new parent and moves
+  the parent link count.
+- msdos_rename changes the 8.3 name in place when the directory stays the
+  same. To another directory it copies the entry to a free slot there and
+  deletes the old one (only if nothing has the file open: FAT inode
+  numbers are entry positions), and points a moved folder's ".." at its
+  new parent. Long name entries of the old name are deleted, since ELKS
+  only writes short names.
+
+FAT unlink and rmdir now find entries the way lookup does (by long name if
+there is one), and delete the long name entries too, so files copied from
+a PC with long names can be deleted. They used to be looked up only by the
+8.3 form of the name given, which never matched a long name.
+
+Two FAT fixes found while testing this: a new entry is cleared before it
+is filled (a reused slot, such as a deleted long name entry, left starthi
+set, so the new file pointed past the end of a FAT32 disk), and ".." of a
+directory made in the root is 0 as FAT requires, also on FAT32 (it was the
+root cluster, which dosfsck and Windows call invalid).
+
+diff --git a/elks/fs/minix/namei.c b/elks/fs/minix/namei.c
+index 0a896ee7..9ae56cc4 100644
+--- a/elks/fs/minix/namei.c
++++ b/elks/fs/minix/namei.c
+@@ -14,6 +14,7 @@
+ #include <linuxmt/errno.h>
+ #include <linuxmt/debug.h>
+ #include <linuxmt/mm.h>
++#include <linuxmt/init.h>
+ 
+ #include <arch/segment.h>
+ 
+@@ -514,3 +515,58 @@ int minix_link(register struct inode *dir, char *name, size_t len,
+     iput(oldinode);
+     return error;
+ }
++
++/*
++ * SX-ELKS: rename or move a directory (files are renamed with link and
++ * unlink, which refuse directories). The new entry is added before the old
++ * one is cleared; a moved directory's ".." (its second entry) is pointed at
++ * its new parent and the parents' link counts follow. fs/namei.c do_rename
++ * has already checked the two directories; it holds and puts all three
++ * inodes.
++ */
++int FARPROC minix_rename(struct inode *odir, const char *oname, size_t olen,
++		 struct inode *ndir, const char *nname, size_t nlen,
++		 struct inode *inode)
++{
++    struct buffer_head *bh;
++    struct minix_dir_entry *de;
++    int error, moved;
++
++    moved = S_ISDIR(inode->i_mode) && odir != ndir;
++    if (moved && ndir->i_nlink >= MINIX_LINK_MAX)
++	return -EMLINK;
++    bh = minix_find_entry(ndir, nname, nlen, &de);
++    if (bh) {
++	unmap_brelse(bh);
++	return -EEXIST;
++    }
++    error = minix_add_entry(ndir, nname, nlen, inode->i_ino);
++    if (error)
++	return error;
++    bh = minix_find_entry(odir, oname, olen, &de);
++    if (!bh)
++	return -ENOENT;
++    de->inode = 0;
++    mark_buffer_dirty(bh);
++    unmap_brelse(bh);
++    odir->i_ctime = odir->i_mtime = current_time();
++    odir->i_dirt = 1;
++    if (moved) {
++	bh = minix_bread(inode, 0, 0);
++	if (bh) {
++	    map_buffer(bh);
++	    de = (struct minix_dir_entry *)(bh->b_data + inode->i_sb->u.minix_sb.s_dirsize);
++	    if (de->name[0] == '.' && de->name[1] == '.' && !de->name[2]) {
++		de->inode = (__u16)ndir->i_ino;
++		mark_buffer_dirty(bh);
++	    }
++	    unmap_brelse(bh);
++	}
++	odir->i_nlink--;
++	ndir->i_nlink++;
++	ndir->i_dirt = 1;
++    }
++    inode->i_ctime = current_time();
++    inode->i_dirt = 1;
++    return 0;
++}
+diff --git a/elks/fs/msdos/namei.c b/elks/fs/msdos/namei.c
+index 6decbc74..bb89baed 100644
+--- a/elks/fs/msdos/namei.c
++++ b/elks/fs/msdos/namei.c
+@@ -63,20 +63,6 @@ static int FATPROC msdos_format_name(register const char *name,int len,char *res
+ }
+ 
+ 
+-/* Locates a shortname directory entry. */
+-static int FATPROC msdos_find(struct inode *dir,const char *name,int len,
+-    struct buffer_head **bh,struct msdos_dir_entry **de,ino_t *ino)
+-{
+-	int res;
+-	ASYNCIO_REENTRANT char msdos_name[MSDOS_NAME+1];
+-
+-	if ((res = msdos_format_name(name,len, msdos_name)) < 0) return res;
+-	res = msdos_scan(dir,msdos_name,bh,de,ino);
+-	msdos_name[MSDOS_NAME] = 0;
+-	debug_fat("find '%11s', ino=%ld\n", msdos_name, (unsigned long)*ino);
+-	return res;
+-}
+-
+ static int FATPROC compare(char *s1, char *s2, int len, int nocase)
+ {
+ 	while (len--) {
+@@ -124,6 +110,80 @@ static int FATPROC msdos_find_long(struct inode *dir, const char *name, int len,
+ 
+ }
+ 
++/*
++ * SX-ELKS: find an entry by the name readdir shows: its long name if it
++ * has one (compared exactly, as lookup does), else its short name (any
++ * case). Returns its inode number and, in *lpos, where its long name
++ * entries start, so they can be removed with it. Unlink, rmdir and rename
++ * use this, so files with long names from a PC can be deleted and moved.
++ */
++static int FATPROC msdos_find_slots(struct inode *dir, const char *name, int len,
++    ino_t *ino, off_t *lpos)
++{
++	struct buffer_head *bh = NULL;
++	off_t pos = 0;
++	int n, i, res;
++	unsigned char c;
++	ASYNCIO_REENTRANT char ename[14];
++
++	if (len > 14)
++		return -ENOENT;
++	if (get_fs_byte(name) == '.' && (len == 1 || (len == 2 && get_fs_byte(name+1) == '.')))
++		return -EINVAL;		/* never "." or ".." */
++	while ((res = msdos_get_entry_long(dir, &pos, &bh, ename, &n, lpos, ino)) > 0) {
++		if (n != len)
++			continue;
++		for (i = 0; i < len; i++) {
++			c = get_fs_byte(name + i);
++			if (res == 1)		/* a short name: any case */
++				c = tolower(c);
++			if ((unsigned char)ename[i] != c)
++				break;
++		}
++		if (i == len) {
++			unmap_brelse(bh);
++			return 0;
++		}
++	}
++	if (bh)
++		unmap_brelse(bh);
++	return -ENOENT;
++}
++
++/* the directory entry of inode number ino, in a mapped buffer */
++static struct buffer_head * FATPROC msdos_raw_entry(struct inode *dir, ino_t ino,
++    struct msdos_dir_entry **de)
++{
++	struct buffer_head *bh;
++
++	if (!(bh = bread32(dir->i_dev, ino >> MSDOS_DPB_BITS)))
++		return NULL;
++	map_buffer(bh);
++	*de = &((struct msdos_dir_entry *)bh->b_data)[(int)ino & (MSDOS_DPB-1)];
++	return bh;
++}
++
++/* mark the long name entries from lpos up to the entry ino as deleted */
++static void FATPROC msdos_del_slots(struct inode *dir, off_t lpos, ino_t ino)
++{
++	struct buffer_head *bh = NULL;
++	struct msdos_dir_entry *de;
++	ino_t i;
++	int n;
++
++	for (n = 0; n < 64; n++) {
++		i = msdos_get_entry(dir, &lpos, &bh, &de);
++		if (i == (ino_t)-1L || i == ino)
++			break;
++		if (de->attr == ATTR_EXT && (unsigned char)de->name[0] != DELETED_FLAG) {
++			de->name[0] = (unsigned char)DELETED_FLAG;
++			mark_buffer_dirty(bh);
++		}
++	}
++	if (bh)
++		unmap_brelse(bh);
++}
++
+ int msdos_lookup(register struct inode *dir,const char *name,size_t len,
+     register struct inode **result)
+ {
+@@ -186,6 +246,9 @@ static int FATPROC msdos_create_entry(struct inode *dir,const char *name,int is_
+ 		/* if can't find empty entry return error*/
+ 		if ((res = msdos_scan(dir,NULL,&bh,&de,&ino)) < 0) return res;
+ 	}
++	/* SX-ELKS: clear the whole entry; a reused one (a deleted long name
++	 * entry, or a file from a FAT32 disk) can leave starthi set */
++	memset(de, 0, sizeof(*de));
+ 	memcpy(de->name,name,MSDOS_NAME);
+ 	de->attr = is_dir ? ATTR_DIR : ATTR_ARCH;
+ 	de->start = 0;
+@@ -271,7 +334,8 @@ int msdos_mkdir(struct inode *dir,const const char *name,size_t len,mode_t mode)
+ 		goto mkdir_error;
+ 	unlock_creation();
+ 	dot->i_size = dir->i_size;
+-	dot->u.msdos_i.i_start = dir->u.msdos_i.i_start;
++	/* SX-ELKS: ".." of a directory in the root is 0, also on FAT32 */
++	dot->u.msdos_i.i_start = (dir->i_ino == MSDOS_ROOT_INO)? 0: dir->u.msdos_i.i_start;
+ 	dot->i_dirt = 1;
+ 	inode->u.msdos_i.i_busy = 0;
+ 	iput(dot);
+@@ -291,7 +355,7 @@ mkdir_error:
+ int msdos_rmdir(register struct inode *dir,const char *name,int len)
+ {
+ 	int res;
+-	off_t pos;
++	off_t pos, lpos;
+ 	ino_t ino;
+ 	struct buffer_head *bh,*dbh;
+ 	struct msdos_dir_entry *de,*dde;
+@@ -301,7 +365,9 @@ int msdos_rmdir(register struct inode *dir,const char *name,int len)
+ 	inode = NULL;
+ 	res = -EINVAL;
+ 	if (len == 1 && get_fs_byte(name) == '.') goto rmdir_done;
+-	if ((res = msdos_find(dir,name,len,&bh,&de,&ino)) < 0) goto rmdir_done;
++	if ((res = msdos_find_slots(dir,name,len,&ino,&lpos)) < 0) goto rmdir_done;
++	res = -EIO;
++	if (!(bh = msdos_raw_entry(dir,ino,&de))) goto rmdir_done;
+ 	res = -ENOENT;
+ 	if (!(inode = iget(dir->i_sb,ino))) goto rmdir_done;
+ 	res = -ENOTDIR;
+@@ -329,6 +395,8 @@ int msdos_rmdir(register struct inode *dir,const char *name,int len)
+ 	res = 0;
+ rmdir_done:
+ 	unmap_brelse(bh);
++	if (!res)
++		msdos_del_slots(dir, lpos, ino);
+ 	iput(dir);
+ 	iput(inode);
+ 	return res;
+@@ -338,6 +406,7 @@ rmdir_done:
+ int msdos_unlink(register struct inode *dir,const char *name,int len)
+ {
+ 	int res;
++	off_t lpos;
+ 	ino_t ino;
+ 	struct buffer_head *bh;
+ 	struct msdos_dir_entry *de;
+@@ -345,8 +414,12 @@ int msdos_unlink(register struct inode *dir,const char *name,int len)
+ 
+ 	bh = NULL;
+ 	inode = NULL;
+-	if ((res = msdos_find(dir,name,len,&bh,&de,&ino)) < 0)
++	if ((res = msdos_find_slots(dir,name,len,&ino,&lpos)) < 0)
+ 		goto unlink_done;
++	res = -EIO;
++	if (!(bh = msdos_raw_entry(dir,ino,&de)))
++		goto unlink_done;
++	res = 0;
+ 
+ 	/* the following returned inode will have a i_count of 2,
+ 	 * requiring two iputs() below
+@@ -368,6 +441,8 @@ int msdos_unlink(register struct inode *dir,const char *name,int len)
+ 	mark_buffer_dirty(bh);
+ unlink_done:
+ 	unmap_brelse(bh);
++	if (!res)
++		msdos_del_slots(dir, lpos, ino);
+ 	if (inode) debug_fat("unlink iput inode %lu dirt %d count %d\n",
+ 		(unsigned long)inode->i_ino, inode->i_dirt, inode->i_count);
+ 	if (dir) debug_fat("unlink iput dir %lu dirt %d count %d\n", (unsigned long)dir->i_ino, dir->i_dirt, dir->i_count);
+@@ -375,3 +450,121 @@ unlink_done:
+ 	iput(dir);
+ 	return res;
+ }
++
++
++/*
++ * SX-ELKS: rename or move a file or directory on the same FAT disk. The
++ * inode number is where the directory entry is, so in the same directory
++ * only the name in the entry changes; to another directory the entry is
++ * copied there and the old one deleted, which is only done when nothing
++ * else has the file open. A moved directory's ".." is pointed at its new
++ * parent. The new name is a short (8.3) name, as ELKS makes no long names;
++ * long name entries of the old name are removed. fs/namei.c do_rename has
++ * already checked the two directories; it holds and puts all three inodes.
++ */
++int FATPROC msdos_rename(struct inode *odir, const char *oname, int olen,
++	struct inode *ndir, const char *nname, int nlen, struct inode *inode)
++{
++	struct super_block *sb = odir->i_sb;
++	struct msdos_sb_info *sbi = MSDOS_SB(sb);
++	struct buffer_head *bh;
++	struct msdos_dir_entry *de, ent;
++	struct inode *ni;
++	ino_t ino, nino;
++	off_t lpos;
++	cluster_t start, pstart;
++	void *data;
++	int res;
++	ASYNCIO_REENTRANT char newname[MSDOS_NAME];
++
++	if ((res = msdos_format_name(nname, nlen, newname)) < 0)
++		return res;
++	lock_creation();
++	res = -EEXIST;
++	if (msdos_scan(ndir, newname, &bh, &de, &nino) >= 0) {
++		unmap_brelse(bh);
++		goto out;
++	}
++	if (msdos_find_slots(ndir, nname, nlen, &nino, &lpos) >= 0)
++		goto out;
++	res = -ENOENT;
++	if (msdos_find_slots(odir, oname, olen, &ino, &lpos) < 0 || ino != inode->i_ino)
++		goto out;
++
++	if (odir == ndir) {		/* a new name in the same place */
++		res = -EIO;
++		if (!(bh = msdos_raw_entry(odir, ino, &de)))
++			goto out;
++		memcpy(de->name, newname, MSDOS_NAME);
++		mark_buffer_dirty(bh);
++		unmap_brelse(bh);
++		msdos_del_slots(odir, lpos, ino);
++		goto done;
++	}
++
++	res = -EBUSY;			/* open, or someone's current directory */
++	if (inode->i_count > 1)
++		goto out;
++	if (inode->i_dirt)		/* the entry must be up to date to copy it */
++		sb->s_op->write_inode(inode);
++	res = -EIO;
++	if (!(bh = msdos_raw_entry(odir, ino, &de)))
++		goto out;
++	memcpy(&ent, de, sizeof(ent));
++	unmap_brelse(bh);
++
++	/* the new entry: a free slot in the new directory, as create does */
++	if ((res = msdos_scan(ndir, NULL, &bh, &de, &nino)) < 0) {
++		res = -ENOSPC;
++		if (ndir->i_ino == MSDOS_ROOT_INO)
++			goto out;
++		if ((res = msdos_add_cluster(ndir, 0)) < 0)
++			goto out;
++		if ((res = msdos_scan(ndir, NULL, &bh, &de, &nino)) < 0)
++			goto out;
++	}
++	memcpy(de, &ent, sizeof(ent));
++	memcpy(de->name, newname, MSDOS_NAME);
++	mark_buffer_dirty(bh);
++	unmap_brelse(bh);
++
++	/* the old entry and its long name go */
++	if ((bh = msdos_raw_entry(odir, ino, &de)) != NULL) {
++		de->name[0] = (unsigned char)DELETED_FLAG;
++		mark_buffer_dirty(bh);
++		unmap_brelse(bh);
++	}
++	msdos_del_slots(odir, lpos, ino);
++	cache_inval_inode(inode);
++
++	/* a directory's ".." (its second entry) now names the new parent */
++	start = inode->u.msdos_i.i_start;
++	if (S_ISDIR(inode->i_mode) && start > 1) {
++		pstart = (ndir->i_ino == MSDOS_ROOT_INO)? 0: ndir->u.msdos_i.i_start;
++		bh = msdos_sread(sb, (sector_t)(start - 2) * sbi->cluster_size + sbi->data_start,
++			&data);
++		if (bh) {
++			de = (struct msdos_dir_entry *)data + 1;
++			if (!strncmp(de->name, MSDOS_DOTDOT, MSDOS_NAME)) {
++				de->start = (unsigned short)pstart;
++				de->starthi = (unsigned short)(pstart >> 16);
++				mark_buffer_dirty(bh);
++			}
++			unmap_brelse(bh);
++		}
++	}
++
++	/* an inode kept in memory for the new place is read again */
++	if ((ni = iget(sb, nino)) != NULL) {
++		msdos_read_inode(ni);
++		cache_inval_inode(ni);
++		iput(ni);
++	}
++done:
++	odir->i_mtime = ndir->i_mtime = current_time();
++	odir->i_dirt = ndir->i_dirt = 1;
++	res = 0;
++out:
++	unlock_creation();
++	return res;
++}
+diff --git a/elks/fs/namei.c b/elks/fs/namei.c
+index c04ff7ef..6a2afe03 100644
+--- a/elks/fs/namei.c
++++ b/elks/fs/namei.c
+@@ -20,6 +20,13 @@
+ #include <linuxmt/stat.h>
+ #include <linuxmt/mm.h>
+ #include <linuxmt/debug.h>
++#include <linuxmt/init.h>
++#ifdef CONFIG_MINIX_FS
++#include <linuxmt/minix_fs.h>
++#endif
++#ifdef CONFIG_FS_FAT
++#include <linuxmt/msdos_fs.h>
++#endif
+ 
+ #define ACC_MODE(x) ("\000\004\002\006"[(x)&O_ACCMODE])
+ 
+@@ -503,15 +510,110 @@ int sys_link(char *oldname, char *pathname)
+     return error;
+ }
+ 
+-/*  This probably isn't a proper implementation of sys_rename, but we
+- *  don't have space for one, and I don't want to write one when I can
+- *  make a simple 6-line version like this one :) - Chad
++/*
++ * SX-ELKS: a real rename for what link + unlink can't do: a directory
++ * (link refuses those) or anything on a FAT disk (FAT has no links). The
++ * file system does the move; this finds both directories and checks the
++ * move makes sense: same disk, not "." or "..", and not a directory into
++ * itself or one of its own subdirectories.
+  */
++static int FARPROC is_dots(const char *name, size_t len)
++{
++    return (len == 1 || len == 2) && get_user_char(name) == '.' &&
++        (len == 1 || get_user_char(name + 1) == '.');
++}
+ 
+-int sys_rename(register char *oldname, char *pathname)
++static int FARPROC do_rename(char *oldname, char *newname)
+ {
+-    int err;
++    struct inode *odir, *ndir, *inode = NULL, *p, *q;
++    const char *oname, *nname;
++    size_t olen, nlen;
++    int error, depth;
++    seg_t ds;
++
++    error = dir_namei(oldname, &olen, &oname, NULL, &odir);
++    if (error)
++        return error;
++    error = dir_namei(newname, &nlen, &nname, NULL, &ndir);
++    if (error) {
++        iput(odir);
++        return error;
++    }
++    error = -ENOENT;
++    if (!olen || !nlen)
++        goto out;
++    error = -EINVAL;
++    if (is_dots(oname, olen) || is_dots(nname, nlen))
++        goto out;
++    error = -EXDEV;
++    if (odir->i_dev != ndir->i_dev)
++        goto out;
++    if ((error = permission(odir, MAY_WRITE | MAY_EXEC)) ||
++        (error = permission(ndir, MAY_WRITE | MAY_EXEC)))
++        goto out;
++    if ((error = lookup(odir, oname, olen, &inode)))
++        goto out;
++    if (inode->i_dev != odir->i_dev || inode == odir) {  /* a mount point */
++        error = -EBUSY;
++        goto out;
++    }
++    if (S_ISDIR(inode->i_mode) && odir != ndir) {
++        /* walk up from the new directory: the one moved must not be met */
++        p = ndir;
++        p->i_count++;
++        ds = current->t_regs.ds;
++        current->t_regs.ds = KERNEL_DS;     /* ".." is in kernel data */
++        for (depth = 0; depth < 64; depth++) {
++            if (p == inode) {
++                error = -EINVAL;
++                break;
++            }
++            if (p == p->i_sb->s_mounted || p == current->fs.root)
++                break;
++            if ((error = lookup(p, "..", 2, &q)))
++                break;
++            iput(p);
++            p = q;
++        }
++        current->t_regs.ds = ds;
++        iput(p);
++        if (error)
++            goto out;
++    }
++    switch (odir->i_sb->s_type->type) {
++#ifdef CONFIG_MINIX_FS
++    case FST_MINIX:
++        error = minix_rename(odir, oname, olen, ndir, nname, nlen, inode);
++        break;
++#endif
++#ifdef CONFIG_FS_FAT
++    case FST_MSDOS:
++        error = msdos_rename(odir, oname, olen, ndir, nname, nlen, inode);
++        break;
++#endif
++    default:
++        error = -EPERM;
++        break;
++    }
++  out:
++    if (inode)
++        iput(inode);
++    iput(ndir);
++    iput(odir);
++    return error;
++}
+ 
+-    return !(err = sys_link(oldname, pathname)) ? sys_unlink(oldname) : err;
++/*
++ * A file on a disk with links is renamed by linking the new name and
++ * unlinking the old one; anything else goes to do_rename.
++ */
++int sys_rename(char *oldname, char *pathname)
++{
++    int err = sys_link(oldname, pathname);
+ 
++    if (!err)
++        return sys_unlink(oldname);
++    if (err != -EPERM)
++        return err;
++    return do_rename(oldname, pathname);
+ }
+diff --git a/elks/include/linuxmt/minix_fs.h b/elks/include/linuxmt/minix_fs.h
+index e20e3bff..9af8df05 100644
+--- a/elks/include/linuxmt/minix_fs.h
++++ b/elks/include/linuxmt/minix_fs.h
+@@ -74,6 +74,8 @@ struct minix_dir_entry {
+ 
+ #ifdef __KERNEL__
+ 
++#include <linuxmt/init.h>
++
+ extern unsigned short minix_bmap(register struct inode *,block_t,int);
+ extern struct buffer_head *minix_bread(struct inode *,block_t,int);
+ extern struct buffer_head *get_map_block(kdev_t dev, block_t block);
+@@ -99,6 +101,8 @@ extern struct super_block *minix_read_super(register struct super_block *,
+ 					    char *,int);
+ extern int minix_remount(register struct super_block *,int *,char *);
+ extern int minix_rmdir(register struct inode *,char *,size_t);
++extern int FARPROC minix_rename(struct inode *,const char *,size_t,struct inode *,
++			const char *,size_t,struct inode *);
+ extern void minix_set_ops(struct inode *);
+ extern void minix_statfs(struct super_block *,struct statfs *, int);
+ extern int minix_symlink(struct inode *,char *,size_t,char *);
+diff --git a/elks/include/linuxmt/msdos_fs.h b/elks/include/linuxmt/msdos_fs.h
+index a3c1df7f..780b21fc 100644
+--- a/elks/include/linuxmt/msdos_fs.h
++++ b/elks/include/linuxmt/msdos_fs.h
+@@ -152,8 +152,8 @@ extern int msdos_create(struct inode *dir,const char *name,size_t len,mode_t mod
+ extern int msdos_mkdir(struct inode *dir,const char *name,size_t len,mode_t mode);
+ extern int msdos_rmdir(struct inode *dir,const char *name,int len);
+ extern int msdos_unlink(struct inode *dir,const char *name,int len);
+-extern int msdos_rename(struct inode *old_dir,const char *old_name,int old_len,
+-	struct inode *new_dir,const char *new_name,int new_len);
++extern int FATPROC msdos_rename(struct inode *old_dir,const char *old_name,int old_len,
++	struct inode *new_dir,const char *new_name,int new_len,struct inode *inode);
+ 
+ /* inode.c */
+ 

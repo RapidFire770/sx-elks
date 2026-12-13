@@ -108,6 +108,10 @@ if [ "$(cat .sx-variant 2>/dev/null || echo "$variant")" != "$variant" ]; then
     make clean
 fi
 echo "$variant" > .sx-variant
+# our programs from an earlier run sit in rootfs_template (they are
+# installed there below); without them 'make all' fits its 1440K floppy
+# image, so a rebuild in the same tree works too
+git clean -fdq elkscmd/rootfs_template
 make all
 
 # Nano-X server, client library and demo apps (nxdsktop, nxterm, ...).
