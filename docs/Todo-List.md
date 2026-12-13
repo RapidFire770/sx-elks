@@ -1,12 +1,12 @@
 # List of Items needed to improve the OS for the Book386
 
 ## Bugs:
-- [ ] Move to trash does not work with files and folders on the /data partition. Just see the message "Can't move filenamehere to the Trash Delete for good instead?" on every file and folder I have tried. This needs to work as this is where the user will be storing most of their files.
-    - In progress 2026-12-13 (PR 38): the kernel can now rename and move things on FAT disks and move folders (ELKS renamed by making a link, which FAT and folders can't do). Delete to Trash and Restore of files and folders on /data checked in QEMU on a card with /data; long PC names come back under their short name. Needs a check on the laptop.
-- [ ] Some of the terminal software and games displays incorrectly in the desktop terminal application but displays fine at the # prompt. One such program is the "Big Clock" aka ttyclock which displays a nice large green clock at the # prompt but in the desktop terminal it is unreadable because the background goes completely green along with the clock text.
-    - In progress 2026-12-13 (PR 38): the Terminal now handles colours like the text console (it ignored the "reset colours" codes). Big Clock is readable in QEMU and in all three Terminal looks. Needs a check on the laptop.
-- [ ] Calculator application does not accept keyboard input.
-    - In progress 2026-12-13 (PR 38): digits, . + - * / (keypad too), Enter or =, Backspace, Esc/Delete/C to clear. Checked in QEMU. Needs a check on the laptop.
+- [x] Move to trash does not work with files and folders on the /data partition. Just see the message "Can't move filenamehere to the Trash Delete for good instead?" on every file and folder I have tried. This needs to work as this is where the user will be storing most of their files.
+    - Done 2026-12-13 (PR 38): the kernel can now rename and move things on FAT disks and move folders (ELKS renamed by making a link, which FAT and folders can't do). Delete to Trash and Restore of files and folders on /data checked in QEMU on a card with /data and confirmed by Josh on the laptop. Long PC names come back under their short name.
+- [x] Some of the terminal software and games displays incorrectly in the desktop terminal application but displays fine at the # prompt. One such program is the "Big Clock" aka ttyclock which displays a nice large green clock at the # prompt but in the desktop terminal it is unreadable because the background goes completely green along with the clock text.
+    - Done 2026-12-13 (PR 38): the Terminal now handles colours like the text console (it ignored the "reset colours" codes). Big Clock is readable in QEMU and in all three Terminal looks; confirmed by Josh on the laptop with Big Clock and other programs.
+- [x] Calculator application does not accept keyboard input.
+    - Done 2026-12-13 (PR 38): digits, . + - * / (keypad too), Enter or =, Backspace, Esc/Delete/C to clear. Checked in QEMU and confirmed by Josh on the laptop.
 
 
 ## Features and Software:
