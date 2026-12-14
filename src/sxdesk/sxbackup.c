@@ -16,7 +16,13 @@
  * reads the restored settings.
  *
  * The server is the Store's (/etc/sxstore.conf, set with Server... in the
- * Store). Backing up to a USB stick can come once ELKS can use the USB port.
+ * Store).
+ *
+ * Or the same tar file goes on a USB stick (the choice at the top), as
+ * sxbackup/MMDDHHMM.tar: the stick is FAT and ELKS writes 8.3 names only,
+ * so the year is in the file's date, which the list shows. Backup mounts
+ * the stick itself (sxusb.h) and unmounts it again when done if it wasn't
+ * mounted before, so the stick can be pulled out right after.
  *
  * Keys: Up/Down choose a backup, Enter restores it (asks first), Ctrl+R
  * (or F5) reads the list again.
@@ -73,6 +79,7 @@ struct bk {
 	char name[26];
 	char kb[8];
 	char date[18];
+	long t;			/* USB: the file's date, for newest first */
 };
 
 static GR_WINDOW_ID win, dlg;
@@ -81,11 +88,17 @@ static int font_h = 13;
 static char server[48];
 static char status[80];
 static int want_set = 1, want_data = 1;
+static int to_usb;			/* where to: 0 the server, 1 a USB stick */
 static struct bk bks[MAXBK];
 static int nbk, sel, top;
 
 #include "sxpaint.h"
 #include "sxnet.h"
+#include "sxusb.h"
+#include "sxradio.h"
+
+#define USB_BAK		USB_DIR "/sxbackup"
+#define USB_X		(WIN_W - 120)	/* the "USB stick" choice */
 
 /* ---------- drawing helpers ---------- */
 
@@ -183,17 +196,22 @@ static void draw_top(void)
 
 	fill(win, C_FACE, 0, 0, WIN_W, LIST_Y);
 	if (server[0])
-		snprintf(buf, sizeof(buf), "Server: %s (the Store's)", server);
+		snprintf(buf, sizeof(buf), "Server %.30s", server);
 	else
-		strcpy(buf, "No server yet: set it with Server... in the Store");
-	text(win, C_BLACK, 8, (TOP_H - font_h) / 2 + 2, buf);
+		strcpy(buf, "Server (none set yet)");
+	sx_radio(win, gc, 8, (TOP_H - 12) / 2 + 2, !to_usb);
+	text(win, C_BLACK, 26, (TOP_H - font_h) / 2 + 2, buf);
+	sx_radio(win, gc, USB_X, (TOP_H - 12) / 2 + 2, to_usb);
+	text(win, C_BLACK, USB_X + 18, (TOP_H - font_h) / 2 + 2, "USB stick");
 	line(win, C_DKGRAY, 4, TOP_H + 2, WIN_W - 5, TOP_H + 2);
 	line(win, C_WHITE, 4, TOP_H + 3, WIN_W - 5, TOP_H + 3);
-	text(win, C_BLACK, 8, TOP_H + 10, "Back up to the server:");
+	text(win, C_BLACK, 8, TOP_H + 10, to_usb ? "Back up to the USB stick:" :
+	     "Back up to the server:");
 	checkbox(16, CHK_Y, want_set, "Settings (/etc, /bootopts) and the home folder (/root)");
 	checkbox(16, CHK_Y + CHK_H, want_data, "Files on the data partition (/data), not the Trash");
-	button(win, 16, BAK_Y, BTN_W, "Back Up Now", server[0] && (want_set || want_data));
-	text(win, C_BLACK, 8, LIST_LBL, "Backups on the server:");
+	button(win, 16, BAK_Y, BTN_W, "Back Up Now", (to_usb || server[0]) && (want_set || want_data));
+	text(win, C_BLACK, 8, LIST_LBL, to_usb ? "Backups on the USB stick:" :
+	     "Backups on the server:");
 }
 
 static void draw_row(int i)
@@ -225,7 +243,7 @@ static void draw_bottom(void)
 {
 	fill(win, C_FACE, 0, RES_Y, WIN_W, STAT_Y - RES_Y);
 	button(win, 16, RES_Y, BTN_W, "Restore...", sel < nbk);
-	button(win, 16 + BTN_W + 8, RES_Y, BTN_W, "Refresh", server[0] != 0);
+	button(win, 16 + BTN_W + 8, RES_Y, BTN_W, "Refresh", to_usb || server[0]);
 }
 
 static void draw_all(void)
@@ -356,6 +374,76 @@ static char *field(char *s, char *out, int max)
 	return *s == '|' ? s + 1 : s;
 }
 
+/* ---------- the USB stick ---------- */
+
+static int usb_ours;			/* Backup mounted it, so unmount it after */
+
+/* mount the stick for a moment; 0 if it is there, else the status says why */
+static int usb_open(void)
+{
+	const char *msg;
+
+	usb_ours = !usb_mounted();
+	set_status("Looking for the USB stick...");
+	msg = usb_mount();
+	if (msg) {
+		set_status(msg);
+		usb_ours = 0;
+		return -1;
+	}
+	return 0;
+}
+
+/* done with it: unmount it again if it wasn't mounted before */
+static void usb_close(void)
+{
+	sync();
+	if (usb_ours)
+		usb_eject();
+	usb_ours = 0;
+}
+
+static void load_usb_list(void)
+{
+	char path[PATHLEN];
+	struct stat st;
+	struct tm *tm;
+	struct bk b;
+	DIR *d;
+	struct dirent *e;
+	int n, i;
+
+	if (usb_open() < 0)
+		return;
+	d = opendir(USB_BAK);
+	while (d && (e = readdir(d)) != NULL && nbk < MAXBK) {
+		n = strlen(e->d_name);
+		if (n < 5 || n - 4 >= (int)sizeof(b.name) || strcmp(e->d_name + n - 4, ".tar"))
+			continue;
+		snprintf(path, sizeof(path), "%s/%s", USB_BAK, e->d_name);
+		if (stat(path, &st) < 0)
+			continue;
+		memcpy(b.name, e->d_name, n - 4);
+		b.name[n - 4] = '\0';
+		snprintf(b.kb, sizeof(b.kb), "%ld KB", (long)((st.st_size + 1023) / 1024));
+		b.t = st.st_mtime;
+		tm = localtime(&st.st_mtime);
+		strftime(b.date, sizeof(b.date), "%Y-%m-%d %H:%M", tm);
+		for (i = nbk; i > 0 && bks[i - 1].t < b.t; i--)	/* newest first */
+			bks[i] = bks[i - 1];
+		bks[i] = b;
+		nbk++;
+	}
+	if (d)
+		closedir(d);
+	usb_close();
+	if (nbk)
+		snprintf(status, sizeof(status), "%d backup%s on the USB stick%s", nbk,
+		         nbk == 1 ? "" : "s", usb_mounted() ? "" : " (it can come out)");
+	else
+		strcpy(status, "No backups on the USB stick yet");
+}
+
 static void load_list(void)
 {
 	static char buf[1536];
@@ -364,7 +452,13 @@ static void load_list(void)
 
 	nbk = 0;
 	sel = top = 0;
+	if (to_usb) {
+		load_usb_list();
+		draw_all();
+		return;
+	}
 	if (!server[0]) {
+		strcpy(status, "No server yet: set it with Server... in the Store");
 		draw_all();
 		return;
 	}
@@ -411,7 +505,7 @@ static void load_list(void)
 
 /* ---------- backing up: a tar file, sent as it is made ---------- */
 
-static int sock;
+static int sock;			/* the server, or the file on the stick */
 static char obuf[1024];
 static int olen;
 static long sent, next_show;
@@ -423,6 +517,12 @@ static void flush_chunk(void)
 
 	if (olen == 0 || net_err)
 		return;
+	if (to_usb) {			/* a plain file */
+		if (write_all(sock, obuf, olen) < 0)
+			net_err = 1;
+		olen = 0;
+		return;
+	}
 	snprintf(head, sizeof(head), "%x\r\n", olen);
 	if (write_all(sock, head, strlen(head)) < 0 || write_all(sock, obuf, olen) < 0 ||
 	    write_all(sock, "\r\n", 2) < 0)
@@ -585,6 +685,24 @@ static int has_data(void)
 	return stat("/", &r) == 0 && stat("/data", &d) == 0 && d.st_dev != r.st_dev;
 }
 
+static char usb_file[PATHLEN];
+
+/* the backup's file on the stick, never over an older one; -1 if not */
+static int usb_create(const struct tm *tm)
+{
+	char name[16];
+	int fd;
+
+	mkdir(USB_BAK, 0755);
+	strftime(name, sizeof(name), "%m%d%H%M", tm);
+	snprintf(usb_file, sizeof(usb_file), "%s/%s.tar", USB_BAK, name);
+	fd = open(usb_file, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	if (fd < 0)
+		set_status(errno == EEXIST ? "There is a backup from this minute already" :
+		           "Can't write on the USB stick");
+	return fd;
+}
+
 static void back_up(void)
 {
 	char req[160], name[16], path[PATHLEN], reply[256];
@@ -592,15 +710,26 @@ static void back_up(void)
 	struct tm *tm = localtime(&now);
 	int n;
 
-	if (!server[0] || (!want_set && !want_data))
+	if ((!to_usb && !server[0]) || (!want_set && !want_data))
 		return;
-	strftime(name, sizeof(name), "%y%m%d-%H%M", tm);
-	sock = open_server();
-	if (sock < 0)
-		return;
-	snprintf(req, sizeof(req), "PUT /backup/%s.tar HTTP/1.1\r\nHost: %s\r\n"
-	         "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n", name, host);
-	net_err = write_all(sock, req, strlen(req)) < 0;
+	if (to_usb) {
+		if (usb_open() < 0)
+			return;
+		sock = usb_create(tm);
+		if (sock < 0) {
+			usb_close();
+			return;
+		}
+		net_err = 0;
+	} else {
+		strftime(name, sizeof(name), "%y%m%d-%H%M", tm);
+		sock = open_server();
+		if (sock < 0)
+			return;
+		snprintf(req, sizeof(req), "PUT /backup/%s.tar HTTP/1.1\r\nHost: %s\r\n"
+		         "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n", name, host);
+		net_err = write_all(sock, req, strlen(req)) < 0;
+	}
 	olen = 0;
 	sent = next_show = 0;
 	nfiles = nskipped = 0;
@@ -623,6 +752,23 @@ static void back_up(void)
 		out(zero, 512);
 	}
 	flush_chunk();
+	if (to_usb) {
+		if (close(sock) < 0)
+			net_err = 1;
+		if (net_err) {		/* the stick is full: no half backup */
+			unlink(usb_file);
+			usb_close();
+			set_status("The USB stick is full (or was pulled out): not backed up");
+			return;
+		}
+		usb_close();
+		load_list();
+		snprintf(status, sizeof(status), "Backed up %d files (%ld KB)%s%s", nfiles,
+		         sent / 1024, nskipped ? ", some unread" : "",
+		         usb_mounted() ? "" : ". The stick can come out.");
+		draw_status();
+		return;
+	}
 	if (!net_err && write_all(sock, "0\r\n\r\n", 5) < 0)
 		net_err = 1;
 	n = net_err ? -1 : read_reply(sock, reply, sizeof(reply));
@@ -725,20 +871,33 @@ static void restore(void)
 
 	if (sel >= nbk)
 		return;
-	rfd = open_server();
-	if (rfd < 0)
-		return;
-	snprintf(req, sizeof(req), "GET /backups/%s.tar HTTP/1.0\r\nHost: %s\r\n\r\n",
-	         bks[sel].name, host);
-	if (write_all(rfd, req, strlen(req)) < 0) {
-		close(rfd);
-		set_status("The server closed the connection");
-		return;
-	}
-	n = read_reply(rfd, rbuf, sizeof(rbuf));
-	if (n < 0) {
-		close(rfd);
-		return;
+	if (to_usb) {
+		if (usb_open() < 0)
+			return;
+		snprintf(path, sizeof(path), "%s/%s.tar", USB_BAK, bks[sel].name);
+		rfd = open(path, O_RDONLY);
+		if (rfd < 0) {
+			usb_close();
+			set_status("That backup isn't on the USB stick any more");
+			return;
+		}
+		n = 0;
+	} else {
+		rfd = open_server();
+		if (rfd < 0)
+			return;
+		snprintf(req, sizeof(req), "GET /backups/%s.tar HTTP/1.0\r\nHost: %s\r\n\r\n",
+		         bks[sel].name, host);
+		if (write_all(rfd, req, strlen(req)) < 0) {
+			close(rfd);
+			set_status("The server closed the connection");
+			return;
+		}
+		n = read_reply(rfd, rbuf, sizeof(rbuf));
+		if (n < 0) {
+			close(rfd);
+			return;
+		}
 	}
 	rlen = n;
 	rpos = 0;
@@ -817,13 +976,16 @@ static void restore(void)
 		}
 	}
 	close(rfd);
+	if (to_usb)
+		usb_close();
 	sync();
 	/* the desktop reads its settings again */
 	pid = getenv(PID_ENV);
 	if (pid && atoi(pid) > 1)
 		kill(atoi(pid), SIGUSR1);
 	if (bad < 0)
-		snprintf(status, sizeof(status), "The download broke off after %d files", files);
+		snprintf(status, sizeof(status), "The %s broke off after %d files",
+		         to_usb ? "backup file" : "download", files);
 	else
 		snprintf(status, sizeof(status), "Restored %d files%s. Restart to use them.", files,
 		         bad ? " (some couldn't be written)" : "");
@@ -898,7 +1060,11 @@ static void click(GR_EVENT_BUTTON *e)
 		select_row(sel + ((e->changebuttons & GR_BUTTON_SCROLLUP) ? -1 : 1));
 		return;
 	}
-	if (in_rect(x, y, 14, CHK_Y - 2, WIN_W - 28, CHK_H)) {
+	if (y < TOP_H && (x < USB_X) == to_usb) {	/* the other place */
+		to_usb = x >= USB_X;
+		draw_top();
+		load_list();
+	} else if (in_rect(x, y, 14, CHK_Y - 2, WIN_W - 28, CHK_H)) {
 		want_set = !want_set;
 		draw_top();
 	} else if (in_rect(x, y, 14, CHK_Y + CHK_H - 2, WIN_W - 28, CHK_H)) {

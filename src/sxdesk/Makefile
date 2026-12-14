@@ -20,7 +20,7 @@ all: sxdesk sxset sxfiles sxstore sxfract sxbackup
 
 sxdesk.o: sxdesk.c icons.h sxconf.h sxcpu.h sxcat.h sxopl.h
 
-sxset.o: sxset.c sxconf.h sxopl.h
+sxset.o: sxset.c sxconf.h sxopl.h sxradio.h
 
 sxfiles.o: sxfiles.c fileicons.h sxopl.h sxusb.h
 
@@ -28,7 +28,7 @@ sxstore.o: sxstore.c fileicons.h sxcpu.h sxnet.h sxcat.h
 
 sxfract.o: sxfract.c
 
-sxbackup.o: sxbackup.c sxnet.h sxpaint.h
+sxbackup.o: sxbackup.c sxnet.h sxpaint.h sxusb.h sxradio.h
 
 sxdesk: sxdesk.o $(MWSRC)/lib/libnano-X.a
 	$(LD) $(LDFLAGS) -maout-heap=12288 -o $@ sxdesk.o $(LDLIBS)
