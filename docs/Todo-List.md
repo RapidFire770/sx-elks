@@ -13,8 +13,9 @@
 ### OS
 - [x] Look into a way to keep our kernel up to date when new versions are published to the main ELKS operating system release.
     - Done 2026-12-14 (PR 40): tools/upstream-check.sh and a weekly GitHub check every Monday (an issue labelled "upstream" lists new ELKS and Nano-X commits and any of our patches that no longer apply; no issue while we are up to date). Moved to the latest ELKS and Nano-X. The nightly runs ELKS commit 5248831 in QEMU with the 387 still shared; the GitHub check ran green.
-- [ ] The laptops store will be able to do the update the kernel along with all other software we change and make, but it will have a warning to the user that if anything goes wrong the card will require re-flashing so they should make sure their files are backed up before updating.
+- [x] The laptops store will be able to do the update the kernel along with all other software we change and make, but it will have a warning to the user that if anything goes wrong the card will require re-flashing so they should make sure their files are backed up before updating.
     - In progress 2026-12-14 (PR 40): System Update now replaces the kernel (old one kept as /linux.old) plus ktcp and shutdown; the Store warns first. Checked in QEMU (update, restart, clean shutdown). Needs a laptop check: the first update after this still uses the card's old sxpkg, so the kernel goes in on the second update (or after writing the card once).
+    - Done 2026-12-14 (PR 40, 41, 42): Josh confirmed on the laptop that the Store's System Update shows the kernel warning and updates the kernel.
 - [x] Default wallpaper in new builds to the logo wallpaper as it gives the best performance of the image based backgrounds.
     - Done 2026-12-14 (PR 40): Logo is the default. Seen on the nightly in QEMU.
 - [x] Able to set the home / default folder to open to in the file manager 
@@ -24,13 +25,15 @@
 - [ ] Look into support the USB port for storage if it doesn't already work so it the user can more easily move files to and from the laptop.
     - In progress 2026-12-14 (PR 41): the chip is a CH375B at port 0x260 (from the laptop's DOS CONFIG.SYS). New `usbinfo` command finds it and, with a stick plugged in, shows the stick's size and partitions (read only). Josh: please run `usbinfo` on the laptop with and without a stick and send the output. The USB disk driver comes next.
     - 2026-12-14 (PR 42): on the laptop usbinfo found the chip (version 55, a CH375B) and saw the stick come and go, but starting the stick gave status 51, an old answer read too soon. usbinfo now waits for the stick, resets the USB bus and retries, printing each step. Josh: please run `usbinfo` with a stick in once more after the next System Update.
+    - 2026-12-14: with PR 42 usbinfo works on the laptop: the stick starts (status 14) and reads, a 29 GB stick with a GPT partition table. Next: the USB disk driver, which has to read GPT tables too.
 - [ ] A backup and restore tool for the users OS settings and files. Can backup to a mounted USB or to a configured software store server that is online.
     - In progress 2026-12-14 (PR 41): new Backup app (desktop icon, Start > Programs) backs up settings (/etc, /bootopts, /root) and /data to the store server, lists the backups and restores one. Checked in QEMU on both images (back up, change and delete files, restore, file dates kept, clean shutdown). Backup to a USB stick comes with the USB driver.
-- [ ] Programs installed from the store can provide their own desktop and menu icon.
-    - In progress 2026-12-14 (PR 42): a package can carry lib/icon32.txt (desktop) and lib/icon16.txt (menus and taskbar), drawn with the same colour letters as our own icons; without icon16.txt the small one is made from the big one. The sample Store games and Big Clock have icons. Checked in QEMU on both images (menu, Add Icon, desktop icon, double-click runs it).
-- [ ] Start menu can have sub categories for programs (Games, Office, Development, Accessories, etc.)
+    - 2026-12-14: Josh confirmed backup and restore to the store server on the laptop. Left open for backing up to a USB stick, which comes with the USB driver.
+- [x] Programs installed from the store can provide their own desktop and menu icon.
+    - Done 2026-12-14 (PR 42): a package can carry lib/icon32.txt (desktop) and lib/icon16.txt (menus and taskbar), drawn with the same colour letters as our own icons; without icon16.txt the small one is made from the big one. The sample Store games and Big Clock have icons. Checked in QEMU on both images (menu, Add Icon, desktop icon, double-click runs it) and on the nightly (installing Invaders from the Store shows its icon in Games).
+- [x] Start menu can have sub categories for programs (Games, Office, Development, Accessories, etc.)
     - The software store should sort installable programs into these categories.
-    - In progress 2026-12-14 (PR 42): the Start menu now has Accessories, Games, Graphics, System (and Development, Internet, Office, Sound, Other once programs are in them) straight in it, as Josh chose. Packages pick theirs with category= in app.txt; the Store lists programs under a heading for each category. Checked in QEMU on both images, including installing from the Store.
+    - Done 2026-12-14 (PR 42): the Start menu now has Accessories, Games, Graphics, System (and Development, Internet, Office, Sound, Other once programs are in them) straight in it, as Josh chose. Packages pick theirs with category= in app.txt; the Store lists programs under a heading for each category. Checked in QEMU on both images and on the nightly, including installing from the Store.
 - [ ] Check into the audio support for the sound chip.
     - Making music player installable from the store app.
     - Possibility of some simple sound effects for the desktop that can make use of the laptops sound. Example: a sound for when an error message occurs or the confirmation for file deletion.
