@@ -405,6 +405,33 @@ date from the file). Backup opens the stick by itself and closes it again
 when it is done, so the stick can be pulled out as soon as the status line
 says so. If the stick fills up, the half-written backup is deleted.
 
+### Printing
+
+The laptop prints on a printer of the PC that runs the store server. Start
+the server with `--print` (it is off unless you ask, so nobody else on the
+network can print through it):
+
+```sh
+python3 tools/store-server.py store --github --print
+```
+
+It lists the printers it found when it starts. On Linux and macOS those
+are the CUPS printers (`lpstat -e`); on Windows, the printers in Settings.
+
+- On the laptop: right-click a file in Files > **Print...**, or in the Text
+  Editor File > **Print...** (it saves the file first). The Print window
+  shows the PC's printers with the default one chosen, the number of
+  copies (- and +) and Landscape. Print sends the file to the PC, says
+  which printer took it and closes.
+- Text files print as they are. Pictures and other files are printed by
+  the PC's own programs (CUPS knows most picture types; on Windows the
+  program that opens that kind of file prints it).
+- From the Terminal: `sxprint -l` lists the printers, `sxprint -t FILE`
+  prints on the default one (`-P name` for another, `-n 2` for copies,
+  `-L` for landscape).
+- At most 4 MB per file. Landscape is not offered for text files on
+  Windows.
+
 ## Network and remote access
 
 The Book386 has an RTL8019AS (NE2000) on its RJ45 port. ELKS drives it as

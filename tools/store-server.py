@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """store-server.py - the SX-ELKS software store, served from a PC on the LAN.
 
-Usage:  python3 tools/store-server.py [FOLDER] [--port 8386] [--github]
+Usage:  python3 tools/store-server.py [FOLDER] [--port 8386] [--github] [--print]
 
 FOLDER (default ./store) holds program packages: .tar files made by
 tools/mkpkg.sh, or folders with app.txt, bin/ and lib/, which are packed
@@ -26,6 +26,14 @@ its settings and files with PUT /backup/<name>.tar (chunked); it is kept
 as FOLDER/backups/<name>.tar. GET /backups.txt lists them
 (name|KB|date), and GET /backups/<name>.tar sends one back for a restore.
 Delete old backups from that folder by hand.
+
+Printing (only with --print): the laptop's Print window (sxprint) asks
+GET /printers.txt for this PC's printers (name|1 for the default|) and
+sends a file with PUT /print/<file name>?printer=P&copies=N&layout=landscape,
+which is printed here: with `lp` on Linux and macOS (CUPS), with PowerShell
+on Windows (Out-Printer for text, the file's own program for anything
+else). Off by default, so a store server doesn't print for anyone on the
+LAN unless you ask it to.
 """
 import argparse
 import http.server
@@ -33,10 +41,13 @@ import io
 import os
 import re
 import socket
+import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 GITHUB_STORE = ('https://github.com/RapidFire770/sx-elks/releases/download/'
@@ -47,6 +58,8 @@ github_last = [0.0]
 
 SHORT = re.compile(r'^[a-z0-9_-]{1,8}(\.[a-z0-9_-]{1,3})?$')
 BACKUP_NAME = re.compile(r'^[A-Za-z0-9_-]{1,24}$')
+PRINT_MAX = 4 * 1024 * 1024     # bytes in one print job
+WINDOWS = os.name == 'nt'
 
 
 def app_info(text):
@@ -173,8 +186,76 @@ def backup_list(folder):
                    for t, n, kb in rows)
 
 
+# ---------- printing (--print) ----------
+
+def run(cmd, data=None):
+    """run a command; (exit code, output) and never an exception"""
+    try:
+        r = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=60)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return -1, str(e)
+
+
+def powershell(script):
+    return run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script])
+
+
+def printers():
+    """[(name, is_default)] of the printers this PC can print to"""
+    names, default = [], ''
+    if WINDOWS:
+        code, out = powershell('Get-Printer | ForEach-Object { $_.Name }')
+        if code == 0:
+            names = [n.strip() for n in out.splitlines() if n.strip()]
+        code, out = powershell("(Get-CimInstance Win32_Printer -Filter 'Default=true').Name")
+        if code == 0:
+            default = out.strip()
+    else:
+        code, out = run(['lpstat', '-e'])
+        if code == 0:
+            names = [n.strip() for n in out.splitlines() if n.strip()]
+        code, out = run(['lpstat', '-d'])
+        if code == 0 and ':' in out:
+            default = out.split(':', 1)[1].strip()
+            if default.startswith('no '):
+                default = ''
+    return [(n, n == default) for n in names]
+
+
+def is_text(data):
+    """plain text (what the laptop's programs write), not a picture or a program"""
+    return b'\0' not in data[:4096]
+
+
+def print_file(path, text, printer, copies, landscape):
+    """print one file; (ok, a short message for the laptop)"""
+    if WINDOWS:
+        q = printer.replace("'", "''")
+        f = path.replace("'", "''")
+        if text:
+            script = ("$t = Get-Content -LiteralPath '%s'; for ($i = 0; $i -lt %d; $i++) "
+                      "{ $t | Out-Printer -Name '%s' }" % (f, copies, q))
+        else:
+            script = ("for ($i = 0; $i -lt %d; $i++) { Start-Process -FilePath '%s' "
+                      "-Verb PrintTo -ArgumentList '\"%s\"' -Wait }" % (copies, f, q))
+        code, out = powershell(script)
+        if code != 0:
+            return False, out.splitlines()[-1][:70] if out else 'Windows could not print it'
+        return True, 'Sent to ' + printer + (' (landscape is not offered here)' if landscape and text else '')
+    cmd = ['lp', '-d', printer, '-n', str(copies)]
+    if landscape:
+        cmd += ['-o', 'landscape']
+    code, out = run(cmd + [path])
+    if code != 0:
+        return False, (out.splitlines()[-1] if out else 'lp failed')[:70]
+    m = re.search(r'request id is (\S+)', out)
+    return True, 'Sent to %s%s' % (printer, ' as ' + m.group(1) if m else '')
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     github = None               # the URL, with --github
+    printing = False            # --print
 
     def send_text(self, code, text):
         body = text.encode('latin-1', 'replace')
@@ -184,8 +265,79 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def read_body(self, out, limit=None):
+        """the request's body into out (chunked or with a length); its size"""
+        got = 0
+        if self.headers.get('Transfer-Encoding', '').lower() == 'chunked':
+            while True:
+                line = self.rfile.readline(64)
+                size = int(line.split(b';')[0].strip() or b'0', 16)
+                if size == 0:
+                    self.rfile.readline(64)
+                    break
+                data = self.rfile.read(size)
+                if len(data) != size:
+                    raise IOError('cut short')
+                out.write(data)
+                got += size
+                self.rfile.readline(64)  # CRLF after the chunk
+                if limit and got > limit:
+                    raise IOError('too big')
+        else:
+            left = int(self.headers.get('Content-Length', '0'))
+            if limit and left > limit:
+                raise IOError('too big')
+            while left > 0:
+                data = self.rfile.read(min(left, 65536))
+                if not data:
+                    raise IOError('cut short')
+                out.write(data)
+                got += len(data)
+                left -= len(data)
+        return got
+
+    def do_print(self):
+        """PUT /print/<name>?printer=P&copies=N&layout=landscape"""
+        if not self.printing:
+            self.send_text(404, 'This server does not print (start it with --print)\n')
+            return
+        url = urllib.parse.urlsplit(self.path)
+        q = urllib.parse.parse_qs(url.query)
+        name = os.path.basename(urllib.parse.unquote(url.path[len('/print/'):])) or 'file'
+        printer = q.get('printer', [''])[0]
+        try:
+            copies = max(1, min(99, int(q.get('copies', ['1'])[0])))
+        except ValueError:
+            copies = 1
+        landscape = q.get('layout', [''])[0] == 'landscape'
+        names = dict(printers())
+        if not printer:
+            printer = next((n for n, d in names.items() if d), '')
+        if printer not in names:
+            self.send_text(404, 'No printer called %s here\n' % (printer or '(default)'))
+            return
+        ext = os.path.splitext(name)[1][:5]
+        fd, path = tempfile.mkstemp(prefix='sxprint-', suffix=ext)
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                got = self.read_body(out, PRINT_MAX)
+            with open(path, 'rb') as f:
+                text = is_text(f.read(4096))
+            ok, msg = print_file(path, text, printer, copies, landscape)
+        except (IOError, ValueError) as e:
+            ok, msg = False, 'The file did not arrive whole (%s)' % e
+            got = 0
+        finally:
+            if not WINDOWS:          # Windows' print program may still read it
+                os.unlink(path)
+        print('print %s (%d bytes) on %s x%d: %s' % (name, got, printer, copies, msg))
+        self.send_text(200 if ok else 500, msg + '\n')
+
     def do_PUT(self):
         """a backup from the laptop: PUT /backup/<name>.tar, chunked or with a length"""
+        if self.path.startswith('/print/'):
+            self.do_print()
+            return
         m = re.match(r'^/backup/([^/]+)\.tar$', self.path)
         if not m or not BACKUP_NAME.match(m.group(1)):
             self.send_text(400, 'bad backup name\n')
@@ -202,28 +354,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         got = 0
         try:
             with open(tmp, 'wb') as out:
-                if self.headers.get('Transfer-Encoding', '').lower() == 'chunked':
-                    while True:
-                        line = self.rfile.readline(64)
-                        size = int(line.split(b';')[0].strip() or b'0', 16)
-                        if size == 0:
-                            self.rfile.readline(64)
-                            break
-                        data = self.rfile.read(size)
-                        if len(data) != size:
-                            raise IOError('cut short')
-                        out.write(data)
-                        got += size
-                        self.rfile.readline(64)  # CRLF after the chunk
-                else:
-                    left = int(self.headers.get('Content-Length', '0'))
-                    while left > 0:
-                        data = self.rfile.read(min(left, 65536))
-                        if not data:
-                            raise IOError('cut short')
-                        out.write(data)
-                        got += len(data)
-                        left -= len(data)
+                got = self.read_body(out)
             if got < 1024:
                 raise IOError('too short to be a backup')
             os.replace(tmp, path)
@@ -239,6 +370,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.split('?')[0] == '/backups.txt':
             self.send_text(200, backup_list(self.directory))
+            return
+        if self.path.split('?')[0] == '/printers.txt':
+            if not self.printing:
+                self.send_text(404, 'This server does not print (start it with --print)\n')
+            else:
+                self.send_text(200, ''.join('%s|%d|\n' % (n, d) for n, d in printers()))
             return
         if self.path.split('?')[0] in ('/index.txt', '/'):
             if self.github:
@@ -262,12 +399,19 @@ def main():
     ap.add_argument('--port', type=int, default=8386)
     ap.add_argument('--github', nargs='?', const=GITHUB_STORE, metavar='URL',
                     help='keep the packages up to date with the nightly build on GitHub')
+    ap.add_argument('--print', action='store_true',
+                    help="print files the laptop sends on this PC's printers")
     a = ap.parse_args()
     folder = os.path.abspath(a.folder)
     os.makedirs(folder, exist_ok=True)
     if a.github:
         Handler.github = a.github
         github_update(folder, a.github, force=True)
+    if a.print:
+        Handler.printing = True
+        ps = printers()
+        print('Printing on: ' + (', '.join(n + (' (default)' if d else '') for n, d in ps)
+                                 if ps else 'no printers found'))
     text, problems = build_index(folder)
     for p in problems:
         print('  skipped', p)

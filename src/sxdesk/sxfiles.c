@@ -1626,7 +1626,7 @@ static void transfer(const char *from, const char *dir, int move)
 /* ---------- commands ---------- */
 
 enum {
-	C_OPEN, C_OPENEDIT, C_CUT, C_COPY, C_PASTE, C_DELETE, C_RENAME,
+	C_OPEN, C_OPENEDIT, C_PRINT, C_CUT, C_COPY, C_PASTE, C_DELETE, C_RENAME,
 	C_PROPS, C_MKDIR, C_NEWFILE, C_REFRESH, C_TERM, C_COPYOTHER, C_MOVEOTHER,
 	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_INSTALL, C_CLOSE,
 	C_TRASH, C_RESTORE, C_PURGE, C_EMPTY, C_HOME, C_SETHOME, C_USB, C_EJECT,
@@ -1744,6 +1744,10 @@ static void command(int c)
 	case C_OPENEDIT:
 		if (pp->sel >= 0 && pp->sel < pp->n)
 			open_entry(act, pp->sel, c == C_OPENEDIT);
+		break;
+	case C_PRINT:			/* the Print window (sxprint) */
+		if (sel_path(path) == 0)
+			run("sxprint", path);
 		break;
 	case C_CUT:
 	case C_COPY:
@@ -2080,6 +2084,7 @@ static const struct mitem view_menu[] = {
 static const struct mitem item_menu[] = {
 	{ "Open",           NULL,     C_OPEN },
 	{ "Open with Text Editor", NULL, C_OPENEDIT },
+	{ "Print...",       NULL,     C_PRINT },
 	{ NULL,             NULL,     C_SEP },
 	{ "Cut",            NULL,     C_CUT },
 	{ "Copy",           NULL,     C_COPY },
@@ -2147,6 +2152,8 @@ static int item_on(const struct mitem *it)
 	case C_CUT: case C_COPY: case C_RENAME: case C_PROPS:
 	case C_OPENEDIT:
 		return have;
+	case C_PRINT:			/* a file, not a folder */
+		return have && !is_dir(&panes[act].e[panes[act].sel]);
 	case C_INSTALL:
 		return have;
 	case C_PASTE:
