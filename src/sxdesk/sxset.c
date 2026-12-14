@@ -37,6 +37,7 @@
 #include "sxconf.h"
 #include "sxpaint.h"
 #include "sxopl.h"
+#include "sxradio.h"
 
 #ifndef BINDIR
 #define BINDIR		"/bin/"
@@ -160,20 +161,6 @@ static int page;
 static int btn_down = -1;		/* button held down */
 static int scr_w = 640, scr_h = 480;
 
-static const char radio_on[] =
-	"....dddd...."
-	"..ddkkkkdd.."
-	".dwkwwwwkww."
-	".dkwwwwwwlw."
-	"dkwwwkkwwwlw"
-	"dkwwkkkkwwlw"
-	"dkwwkkkkwwlw"
-	"dkwwwkkwwwlw"
-	".dkwwwwwwlw."
-	".dwlwwwwlww."
-	"..wwllllww.."
-	"....wwww....";
-
 /* ---------- drawing helpers ---------- */
 
 static void fill(GR_COLOR col, int x, int y, int w, int h)
@@ -233,30 +220,10 @@ static int in_rect(int x, int y, int rx, int ry, int rw, int rh)
 	return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
 
-/* 12x12 radio button, '.' transparent */
+/* 12x12 radio button (sxradio.h) */
 static void radio(int x, int y, int on)
 {
-	static const char keys[] = "dkwl";
-	static const GR_COLOR cols[4] = {
-		GR_RGB(128, 128, 128), GR_RGB(0, 0, 0),
-		GR_RGB(255, 255, 255), GR_RGB(192, 192, 192) };
-	GR_BITMAP bits[12];
-	int c, i, px, py;
-
-	for (c = 0; c < 4; c++) {
-		memset(bits, 0, sizeof(bits));
-		for (py = 0, i = 0; py < 12; py++)
-			for (px = 0; px < 12; px++, i++) {
-				char a = radio_on[i];
-				/* the middle dot (black inside the white) only when on */
-				if (!on && a == 'k' && py >= 4 && py <= 7 && px >= 4 && px <= 7)
-					a = 'w';
-				if (a == keys[c])
-					bits[py] |= 0x8000 >> px;
-			}
-		GrSetGCForeground(gc, cols[c]);
-		GrBitmap(win, gc, x, y, 12, 12, bits);
-	}
+	sx_radio(win, gc, x, y, on);
 }
 
 /* a radio button and its label; returns the row's height */

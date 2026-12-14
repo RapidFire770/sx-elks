@@ -380,8 +380,9 @@ partition table both work). Only the protected-mode image has the driver.
 ### Backup
 
 Backup (desktop icon, or Start > System > Backup) copies your settings and
-files to the PC that runs the store server, and puts them back. It uses the
-same server address as the Store.
+files to the PC that runs the store server, or to a USB stick, and puts
+them back. Choose Server or USB stick at the top. The server is the same
+one the Store uses.
 
 - **Settings** is `/etc`, `/bootopts` and the home folder `/root`. **Files**
   is everything on the data partition `/data`, except the Trash.
@@ -398,7 +399,11 @@ same server address as the Store.
 - Restore only writes into `/etc`, `/bootopts`, `/root` and `/data`, so a
   damaged or strange tar file can't overwrite the programs.
 
-A backup to a USB stick will come with the USB driver.
+On a USB stick (protected-mode image only), a backup is
+`sxbackup/MMDDHHMM.tar` (the stick takes 8.3 names; the list shows the full
+date from the file). Backup opens the stick by itself and closes it again
+when it is done, so the stick can be pulled out as soon as the status line
+says so. If the stick fills up, the half-written backup is deleted.
 
 ## Network and remote access
 
