@@ -40,6 +40,7 @@ import http.server
 import io
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -228,6 +229,38 @@ def is_text(data):
     return b'\0' not in data[:4096]
 
 
+CUPS_HELP = """\
+  CUPS has to be installed and running on this computer for printing:
+    Alpine:          sudo apk add cups cups-client cups-filters
+                     sudo rc-service cupsd start; sudo rc-update add cupsd
+    Debian/Ubuntu:   sudo apt install cups cups-client cups-filters
+                     sudo systemctl enable --now cups
+  Then check with:   lpstat -r     (should say "scheduler is running")
+                     lp -d PRINTER /etc/hostname   (prints a test page)"""
+FILTER_DIRS = ('/usr/lib/cups/filter', '/usr/libexec/cups/filter')
+
+
+def cups_problems():
+    """what is missing for printing through CUPS here, in plain words"""
+    if WINDOWS:
+        return []
+    found = []
+    for tool in ('lp', 'lpstat'):
+        if not shutil.which(tool):
+            found.append('the %s command is missing (install cups-client)' % tool)
+    if found:
+        return found
+    code, out = run(['lpstat', '-r'])
+    if 'not running' in out or code != 0:
+        # printers found on the network still show up in lpstat -e, but
+        # lp can only print through the CUPS scheduler (cupsd)
+        found.append('the CUPS scheduler (cupsd) is not running')
+    if not any(os.path.exists(os.path.join(d, f)) for d in FILTER_DIRS
+               for f in ('texttopdf', 'universal')):
+        found.append('text files need cups-filters (no texttopdf filter)')
+    return found
+
+
 def print_file(path, text, printer, copies, landscape):
     """print one file; (ok, a short message for the laptop)"""
     if WINDOWS:
@@ -248,6 +281,12 @@ def print_file(path, text, printer, copies, landscape):
         cmd += ['-o', 'landscape']
     code, out = run(cmd + [path])
     if code != 0:
+        problems = cups_problems()
+        if problems:
+            print('print: ' + '; '.join(problems) + '\n' + CUPS_HELP, file=sys.stderr)
+            if 'scheduler' in problems[0]:
+                return False, "The PC's printing service (CUPS) isn't running"
+            return False, "The PC's printing isn't set up: see the server's window"
         return False, (out.splitlines()[-1] if out else 'lp failed')[:70]
     m = re.search(r'request id is (\S+)', out)
     return True, 'Sent to %s%s' % (printer, ' as ' + m.group(1) if m else '')
@@ -410,6 +449,9 @@ def main():
     if a.print:
         Handler.printing = True
         ps = printers()
+        problems = cups_problems()
+        if problems:
+            print('Printing may not work: ' + '; '.join(problems) + '.\n' + CUPS_HELP)
         print('Printing on: ' + (', '.join(n + (' (default)' if d else '') for n, d in ps)
                                  if ps else 'no printers found'))
     text, problems = build_index(folder)
