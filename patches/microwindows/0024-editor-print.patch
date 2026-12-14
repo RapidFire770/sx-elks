@@ -1,0 +1,80 @@
+SX-ELKS: Text Editor File > Print...
+
+The Todo list asks for printing to a printer on a PC. SX-ELKS's Print
+window (src/sxdesk/sxprint.c) sends a file to the store server on the PC,
+which prints it. File > Print... saves the file if it has changes (a new
+file must be saved first) and opens that window on it. The editor reaps
+the last Print window when Print is used again, so they don't pile up as
+zombies (ELKS doesn't reap children of a parent that ignores SIGCHLD).
+
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -60,6 +60,7 @@
+ 
+ #include <sys/types.h>
+ #include <sys/stat.h>
++#include <sys/wait.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <dirent.h>
+@@ -1354,7 +1355,7 @@
+ }
+ 
+ static void file_command(int cmd);
+-enum { M_NEW, M_OPEN, M_SAVE, M_SAVEAS, M_SEP, M_EXIT, M_COUNT };
++enum { M_NEW, M_OPEN, M_SAVE, M_SAVEAS, M_SEP, M_PRINT, M_SEP2, M_EXIT, M_COUNT };
+ enum { E_CUT, E_COPY, E_PASTE, E_SEP, E_SELALL, E_COUNT };
+ static void edit_command(int cmd);
+ 
+@@ -1713,7 +1714,8 @@
+  * area below. File > New, Open..., Save, Save As... and Exit; Ctrl+N,
+  * Ctrl+O and Ctrl+S do the same. Open and Save As show a dialog with the
+  * files in a folder and a name field. Unsaved changes are asked about
+- * before New, Open and closing.
++ * before New, Open and closing. Print... saves the file, then opens
++ * SX-ELKS's Print window (/bin/sxprint) on it.
+  */
+ #define MBAR_H      20
+ #define C_FACE      GR_RGB(192, 192, 192)
+@@ -1727,10 +1729,10 @@
+ static int ufont_h = 13;
+ /* File menu */
+ static const char *const file_label[M_COUNT] = {
+-    "New", "Open...", "Save", "Save As...", NULL, "Exit"
++    "New", "Open...", "Save", "Save As...", NULL, "Print...", NULL, "Exit"
+ };
+ static const char *const file_accel[M_COUNT] = {
+-    "Ctrl+N", "Ctrl+O", "Ctrl+S", NULL, NULL, NULL
++    "Ctrl+N", "Ctrl+O", "Ctrl+S", NULL, NULL, NULL, NULL, NULL
+ };
+ /* Edit menu, also the right-click menu */
+ static const char *const edit_label[E_COUNT] = {
+@@ -2469,6 +2471,27 @@
+     case M_SAVEAS:
+         fd_show(D_SAVEAS);
+         break;
++    case M_PRINT:               /* what is on the screen goes to the printer */
++        if (!current_file[0]) {
++            message_box("Save the file first, then print it.");
++            break;
++        }
++        if (doc_dirty) {
++            if (save_file() < 0) {
++                message_box("Could not save the file.");
++                break;
++            }
++            doc_dirty = 0;
++            draw_status();
++        }
++        /* the last Print window, if it has closed (pid_t is unsigned) */
++        while ((int)waitpid(-1, NULL, WNOHANG) > 0)
++            ;
++        if (vfork() == 0) {
++            execl("/bin/sxprint", "sxprint", current_file, (char *)NULL);
++            _exit(1);
++        }
++        break;
+     }
+ }
+ 

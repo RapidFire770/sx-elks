@@ -283,22 +283,11 @@ static void select_row(int i)
 /* ---------- HTTP ---------- */
 
 static char host[40];
-static int port;
 
 static int open_server(void)
 {
-	char *colon;
-	int fd;
+	int fd = net_server(server, host, sizeof(host));
 
-	strncpy(host, server, sizeof(host) - 1);
-	host[sizeof(host) - 1] = '\0';
-	port = 8386;
-	colon = strchr(host, ':');
-	if (colon) {
-		*colon = '\0';
-		port = atoi(colon + 1);
-	}
-	fd = net_connect(host, port);
 	if (fd < 0) {
 		char msg[80];
 
@@ -308,56 +297,17 @@ static int open_server(void)
 	return fd;
 }
 
-static int write_all(int fd, const char *p, int n)
-{
-	int w;
+#define write_all	net_write_all
 
-	while (n > 0) {
-		w = write(fd, p, n);
-		if (w <= 0) {
-			if (w < 0 && errno == EINTR)
-				continue;
-			return -1;
-		}
-		p += w;
-		n -= w;
-	}
-	return 0;
-}
-
-/*
- * Read the reply's status line and headers. Whatever of the body came
- * with them is left at the start of buf; returns its length, or -1 (and a
- * status message) if the reply isn't a 200.
- */
+/* the reply's headers; the body so far is left in buf (-1: status says why) */
 static int read_reply(int fd, char *buf, int size)
 {
-	int len = 0, n, hlen;
-	char *p, msg[64];
+	char why[64];
+	int n = net_reply(fd, buf, size, why, sizeof(why));
 
-	while (len < size - 1 && (n = read(fd, buf + len, size - 1 - len)) > 0) {
-		len += n;
-		buf[len] = '\0';
-		if (strstr(buf, "\r\n\r\n"))
-			break;
-	}
-	buf[len] = '\0';
-	p = strstr(buf, "\r\n\r\n");
-	if (strncmp(buf, "HTTP/", 5) || !p) {
-		set_status("The server sent something unexpected");
-		return -1;
-	}
-	hlen = (int)(p - buf) + 4;
-	p = strchr(buf, ' ');
-	if (!p || atoi(p + 1) != 200) {
-		snprintf(msg, sizeof(msg), "The server says %.30s", p ? p + 1 : "?");
-		if ((p = strchr(msg, '\r')) != NULL)
-			*p = '\0';
-		set_status(msg);
-		return -1;
-	}
-	memmove(buf, buf + hlen, len - hlen);
-	return len - hlen;
+	if (n < 0)
+		set_status(why);
+	return n;
 }
 
 /* ---------- the list of backups ---------- */
