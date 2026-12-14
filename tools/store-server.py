@@ -237,6 +237,12 @@ CUPS_HELP = """\
                      sudo systemctl enable --now cups
   Then check with:   lpstat -r     (should say "scheduler is running")
                      lp -d PRINTER /etc/hostname   (prints a test page)"""
+HOSTS_HELP = """\
+  print: if CUPS's log (sudo tail /var/log/cups/error_log) says
+  "Unable to connect to NAME.local ... Name does not resolve", this computer
+  can't look up .local names (Alpine and other musl systems can't). Give the
+  printer a fixed IP address in the router and add it to /etc/hosts:
+    echo 'PRINTER-IP NAME.local' | sudo tee -a /etc/hosts"""
 FILTER_DIRS = ('/usr/lib/cups/filter', '/usr/libexec/cups/filter')
 
 
@@ -287,6 +293,12 @@ def print_file(path, text, printer, copies, landscape):
             if 'scheduler' in problems[0]:
                 return False, "The PC's printing service (CUPS) isn't running"
             return False, "The PC's printing isn't set up: see the server's window"
+        if 'No such file or directory' in out:
+            # what lp says when CUPS can't make a queue for a printer it
+            # only found on the network, usually because NAME.local
+            # doesn't resolve here
+            print(HOSTS_HELP, file=sys.stderr)
+            return False, "The PC can't reach the printer: see the server's window"
         return False, (out.splitlines()[-1] if out else 'lp failed')[:70]
     m = re.search(r'request id is (\S+)', out)
     return True, 'Sent to %s%s' % (printer, ' as ' + m.group(1) if m else '')
