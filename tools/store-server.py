@@ -10,7 +10,8 @@ into .tar files when the list is asked for. The Store program on the laptop
 here. Set the address in the Store with Server... (it is kept in
 /etc/sxstore.conf on the laptop).
 
-index.txt has one line per package:  id|version|name|KB|file|about
+index.txt has one line per package:  id|version|name|KB|file|about|category
+(category= from app.txt: games, office, ... see src/sxdesk/sxcat.h)
 Package file names are kept 8.3 so the laptop's FAT partition can hold them.
 
 --github keeps FOLDER up to date with the latest build on GitHub: the
@@ -124,7 +125,7 @@ def build_index(folder):
             continue
         kb = (os.path.getsize(p) + 1023) // 1024
         fields = [info['id'], info.get('version', ''), info.get('name', info['id']),
-                  str(kb), name, info.get('about', '')]
+                  str(kb), name, info.get('about', ''), info.get('category', '')]
         lines.append('|'.join(f.replace('|', '/') for f in fields))
     return ''.join(l + '\n' for l in lines), problems
 

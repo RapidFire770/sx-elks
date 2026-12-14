@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Draw the sxdesk icons and Start menu banner, write icons.h.
 
-    python3 gen_icons.py            writes icons.h, fileicons.h (and icons-preview.png)
+    python3 gen_icons.py            writes icons.h, fileicons.h, ../../tools/pkg-icons/
+                                    (and icons-preview.png)
 
 Icons are pixel art in the 16 EGA colours. icons.h keeps them as text,
 one character per pixel, so small fixes can also be made by hand there:
@@ -724,6 +725,95 @@ ICONS = [
 ]
 
 
+# ---------- icons for the sample Store packages ----------
+# Written to tools/pkg-icons/<id>32.txt; post-install.sh puts each in its
+# package as lib/icon32.txt, which the desktop reads (the small one is made
+# from it). Package authors can draw theirs the same way, or by hand.
+
+def screen32():
+    """a black monitor screen with a frame, for text-mode games"""
+    i = Icon(32)
+    i.bevel(0, 2, 31, 29)
+    i.fill('k', 3, 5, 28, 26)
+    return i
+
+
+def pong32():
+    i = screen32()
+    i.fill('w', 5, 9, 6, 16)               # paddles
+    i.fill('w', 25, 13, 26, 20)
+    i.fill('w', 15, 11, 16, 12)            # ball
+    for y in range(6, 26, 3):              # the net
+        i.px('l', 16, y)
+    return i
+
+
+def invaders32():
+    i = screen32()
+    i.oval('C', 12, 6, 19, 12)             # a flying saucer: dome
+    i.oval('G', 7, 10, 24, 15, outline='g')  # and its rim
+    for x in (10, 15, 20):
+        i.px('y', x, 12)
+    i.fill('C', 14, 23, 18, 24)            # the gun
+    i.px('C', 16, 22)
+    i.px('w', 16, 18)                      # a shot
+    i.px('w', 16, 19)
+    return i
+
+
+def matrix32():
+    i = screen32()
+    cols = [(5, 6, 14), (9, 10, 22), (13, 5, 11), (17, 12, 25), (21, 7, 19), (25, 9, 15)]
+    for x, y0, y1 in cols:
+        for y in range(y0, y1, 2):
+            i.px('g', x, y)
+            i.px('g', x + 1, y)
+        i.px('G', x, y1)
+        i.px('G', x + 1, y1)
+    return i
+
+
+def bigclock32():
+    i = screen32()
+    seg = {'0': 'abcdef', '1': 'bc', '2': 'abged', '3': 'abgcd', '4': 'fgbc'}
+    def digit(d, x, y):
+        on = seg[d]
+        if 'a' in on: i.fill('G', x, y, x + 4, y)
+        if 'b' in on: i.fill('G', x + 4, y, x + 4, y + 5)
+        if 'c' in on: i.fill('G', x + 4, y + 5, x + 4, y + 10)
+        if 'd' in on: i.fill('G', x, y + 10, x + 4, y + 10)
+        if 'e' in on: i.fill('G', x, y + 5, x, y + 10)
+        if 'f' in on: i.fill('G', x, y, x, y + 5)
+        if 'g' in on: i.fill('G', x, y + 5, x + 4, y + 5)
+    digit('1', 3, 10)
+    digit('2', 9, 10)
+    i.px('G', 15, 12)
+    i.px('G', 15, 18)
+    digit('3', 17, 10)
+    digit('4', 23, 10)
+    return i
+
+
+def train32():
+    i = Icon(32)
+    i.fill('d', 0, 27, 31, 27)             # the rails
+    i.fill('k', 3, 13, 22, 23)             # boiler
+    i.fill('k', 21, 7, 29, 23)             # cab
+    i.fill('y', 23, 9, 27, 13)             # window
+    i.fill('k', 5, 7, 8, 12)               # chimney
+    i.oval('l', 2, 1, 9, 6)                # smoke
+    i.fill('R', 1, 21, 30, 22)
+    for x in (4, 12, 22):
+        i.oval('d', x, 21, x + 6, 27, outline='k')
+    return i
+
+
+PKG_ICONS = [
+    ('pong', pong32), ('invaders', invaders32), ('matrix', matrix32),
+    ('ttyclock', bigclock32), ('sl', train32),
+]
+
+
 def find_font(size):
     for f in ['/usr/share/fonts/truetype/freefont/FreeSansBold.ttf',
               '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf']:
@@ -784,6 +874,13 @@ def main():
         previews.append(ic)
     with open(os.path.join(here, 'fileicons.h'), 'w') as f:
         f.write('\n'.join(fout) + '\n')
+    pkgdir = os.path.join(here, '..', '..', 'tools', 'pkg-icons')
+    os.makedirs(pkgdir, exist_ok=True)
+    for name, fn in PKG_ICONS:
+        ic = fn()
+        with open(os.path.join(pkgdir, name + '32.txt'), 'w') as f:
+            f.write('\n'.join(ic.text()) + '\n')
+        previews.append(ic)
 
     # preview sheet, 4x zoom
     sheet = Image.new('RGB', (len(previews) * 36, 36), (192, 192, 192))

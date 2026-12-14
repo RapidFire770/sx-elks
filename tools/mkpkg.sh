@@ -5,8 +5,15 @@
 #
 # DIR holds app.txt and the files to install:
 #   app.txt     id=pong  name=Pong  run=pong  term=yes  version=1.0  about=...
+#               category=games (accessories, development, games, graphics,
+#               internet, office, sound, system; else Other): its Start
+#               menu entry and its place in the Store's list
 #   bin/FILE    programs, installed in /data/bin (on PATH)
 #   lib/...     other files, installed in /data/lib/<id>/
+#   lib/icon32.txt, lib/icon16.txt   optional desktop / menu icons: 32 (or
+#               16) lines of 32 (16) colour letters, see src/sxdesk/gen_icons.py
+#               and tools/pkg-icons/. Without icon16.txt the small icon is
+#               made from the big one.
 # Names must be 8.3 (FAT on ELKS makes short names only), lower case.
 set -e
 dir=$1

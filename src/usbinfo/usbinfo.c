@@ -78,10 +78,16 @@ static void wait_us(unsigned n)
 		inb(0x80);
 }
 
+static void wait_ms(unsigned n)
+{
+	while (n--)
+		wait_us(1000);
+}
+
 static void cmd(unsigned char c)
 {
 	outb(c, base + 1);
-	wait_us(4);		/* the chip needs a little time per byte */
+	wait_us(10);		/* the chip needs a little time per byte */
 }
 
 static void wr(unsigned char v)
@@ -109,6 +115,26 @@ static int wait_int(long tries)
 		wait_us(10);
 	}
 	return -1;
+}
+
+/*
+ * An interrupt that is already waiting, such as the stick being plugged
+ * in: read its status, which also clears it. -1 if none.
+ */
+static int pending(void)
+{
+	if (inb(base + 1) & 0x80)
+		return -1;
+	cmd(CMD_GET_STATUS);
+	return rd();
+}
+
+static int set_mode(int mode)
+{
+	cmd(CMD_SET_USB_MODE);
+	wr(mode);
+	wait_us(50);
+	return rd();
 }
 
 static int exists(void)
@@ -184,14 +210,43 @@ static void stick(void)
 	int st, i, n;
 	unsigned long secs, ssize;
 
-	cmd(CMD_DISK_INIT);
-	st = wait_int(300000L);		/* a few seconds */
+	int tries, old, k;
+
+	/*
+	 * The order of WCH's examples: the chip reports a stick that is
+	 * already in (CONNECT) soon after host mode is set; reset the USB bus
+	 * (mode 7, then 6 again), give the stick time to wake, then DISK_INIT,
+	 * a few times if needed. Each status is printed, to see what a stick
+	 * does on this laptop.
+	 */
+	st = wait_int(100000L);		/* about a second */
+	printf("  after host mode: status %02x\n", st & 0xff);
+	if (st == USB_INT_DISCONNECT) {
+		printf("  no USB stick found\n");
+		return;
+	}
+	printf("  resetting the USB bus: %02x", set_mode(7));
+	wait_ms(20);
+	printf(" %02x\n", set_mode(6));
+	st = wait_int(100000L);
+	printf("  after the reset: status %02x\n", st & 0xff);
+	wait_ms(300);
+	for (tries = 0; tries < 5; tries++) {
+		for (k = 0; k < 8 && (old = pending()) >= 0; k++)
+			printf("  (an older status %02x)\n", old);
+		cmd(CMD_DISK_INIT);
+		st = wait_int(500000L);		/* a few seconds */
+		printf("  starting the stick: status %02x\n", st & 0xff);
+		if (st == USB_INT_SUCCESS || st == USB_INT_DISCONNECT)
+			break;
+		wait_ms(300);
+	}
 	if (st == USB_INT_DISCONNECT || st == -1) {
-		printf("  no USB stick found (status %02x)\n", st & 0xff);
+		printf("  no USB stick found\n");
 		return;
 	}
 	if (st != USB_INT_SUCCESS) {
-		printf("  the USB stick didn't start (status %02x)\n", st & 0xff);
+		printf("  the USB stick didn't start\n");
 		return;
 	}
 	cmd(CMD_DISK_SIZE);
@@ -240,7 +295,7 @@ static void stick(void)
 
 int main(int ac, char **av)
 {
-	int i, found = 0, all = 0, one = 1;
+	int i, k, found = 0, all = 0, one = 1;
 	unsigned char v;
 
 	if (ac > 1 && !strcmp(av[1], "all"))
@@ -252,10 +307,9 @@ int main(int ac, char **av)
 			cmd(CMD_GET_IC_VER);
 			v = rd();
 			printf("CH375 at port 0x%x, version %d\n", base, v & 0x3f);
-			cmd(CMD_SET_USB_MODE);
-			wr(6);			/* USB host, SOF on */
-			wait_us(50);
-			v = rd();
+			for (k = 0; k < 8 && pending() >= 0; k++)
+				;		/* anything from before */
+			v = set_mode(6);	/* USB host, SOF on */
 			if (v != CMD_RET_SUCCESS)
 				printf("  can't switch it to USB host mode (%02x)\n", v);
 			else
@@ -266,7 +320,10 @@ int main(int ac, char **av)
 			break;
 	}
 	if (!found) {
-		printf("No CH375 USB chip found at %s.\n", all ? "the usual ports" : "that port");
+		if (all)
+			printf("No CH375 USB chip found at the usual ports.\n");
+		else
+			printf("No CH375 USB chip found at port 0x%x.\n", base);
 		return 1;
 	}
 	return 0;

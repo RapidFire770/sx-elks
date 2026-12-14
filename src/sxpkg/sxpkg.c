@@ -27,7 +27,7 @@
  *
  * Without -y it asks before changing anything. Afterwards it tells the
  * desktop (SXDESK_PID) to read the list again, so the program appears in
- * (or leaves) Start > Programs.
+ * (or leaves) the Start menu, under its category= (see sxdesk/sxcat.h).
  *
  * A system update is a package whose app.txt says system=yes (and id=system,
  * no run=), holding sys/<path> files: each goes to /<path> on the SX-ELKS
@@ -689,7 +689,7 @@ static int install(const char *file, int yes)
 		return 1;
 	}
 	tell_desktop();
-	printf("%s %s. It is in Start > Programs.\n", updating ? "Updated" : "Installed", app);
+	printf("%s %s. It is in the Start menu.\n", updating ? "Updated" : "Installed", app);
 	return 0;
 }
 
