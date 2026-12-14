@@ -10,6 +10,9 @@
  * The server's address (host:port) is kept in /etc/sxstore.conf; Server...
  * changes it.
  *
+ * The System Update replaces the kernel too (on the protected-mode image),
+ * so the Store warns first and asks the user to back up (warn_open).
+ *
  * Keys: Up/Down choose, Enter installs or updates, Delete removes,
  * Ctrl+R (or F5) reads the list again.
  */
@@ -88,6 +91,7 @@ static GR_WINDOW_ID win, dlg;
 static GR_GC_ID gc, gcb;
 #include "sxfield.h"
 #include "sxpaint.h"
+#include "sxcpu.h"
 static int font_h = 13;
 
 /* double-click */
@@ -495,7 +499,10 @@ static void log_line(char *out, int max)
 	out[max - 1] = '\0';
 }
 
-static void install(void)
+static void warn_open(void);
+
+/* sure: the user has already said yes to the System Update warning */
+static void install_pkg(int sure)
 {
 	struct pkg *p;
 	char msg[80];
@@ -513,6 +520,10 @@ static void install(void)
 #endif
 	   ) {
 		set_status("No data partition on /data: tools/flash-card.sh adds one");
+		return;
+	}
+	if (!sure && !strcmp(p->id, "system") && running_pm()) {
+		warn_open();
 		return;
 	}
 	fd = open(DOWNLOAD, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -535,6 +546,11 @@ static void install(void)
 	log_line(msg, sizeof(msg));
 	strcpy(status, r == 0 ? msg : msg[0] ? msg : "That didn't work.");
 	draw_all();
+}
+
+static void install(void)
+{
+	install_pkg(0);
 }
 
 static void remove_pkg(void)
@@ -695,15 +711,46 @@ static void select_row(int i)
 	draw_bottom();
 }
 
-/* ---------- the server address dialog ---------- */
+/* ---------- the server address dialog, and the System Update warning ---------- */
 
 #define DLG_W		300
 #define DLG_H		110
+#define WARN_W		380
+#define WARN_H		168
 static char dlg_in[48];
 static struct field dlg_f;
+static int dlg_warn;		/* the dialog is the System Update warning */
+
+static const char *const warn_text[] = {
+	"This update replaces the system's kernel as well",
+	"as its programs. If the power goes off or the",
+	"laptop stops while it does, the card may not",
+	"start again and must be written from a PC,",
+	"which can wipe your files on it.",
+	"Copy your files somewhere safe first.",
+};
+#define WARN_LINES	(int)(sizeof(warn_text) / sizeof(warn_text[0]))
+
+static void warn_draw(void)
+{
+	int i;
+
+	fill(dlg, C_FACE, 0, 0, WARN_W, WARN_H);
+	raised(dlg, 0, 0, WARN_W, WARN_H);
+	fill(dlg, C_NAVY, 3, 3, WARN_W - 6, 18);
+	text(dlg, C_WHITE, 8, 3 + (18 - font_h) / 2, "System Update");
+	for (i = 0; i < WARN_LINES; i++)
+		text(dlg, C_BLACK, 12, 28 + i * (font_h + 2), warn_text[i]);
+	button(dlg, WARN_W / 2 - BTN_W - 4, WARN_H - 32, BTN_W, "Update", 1);
+	button(dlg, WARN_W / 2 + 4, WARN_H - 32, BTN_W, "Cancel", 1);
+}
 
 static void dlg_draw(void)
 {
+	if (dlg_warn) {
+		warn_draw();
+		return;
+	}
 	fill(dlg, C_FACE, 0, 0, DLG_W, DLG_H);
 	raised(dlg, 0, 0, DLG_W, DLG_H);
 	fill(dlg, C_NAVY, 3, 3, DLG_W - 6, 18);
@@ -715,22 +762,48 @@ static void dlg_draw(void)
 	button(dlg, DLG_W / 2 + 4, DLG_H - 32, BTN_W, "Cancel", 1);
 }
 
-static void dlg_open(void)
+static void dlg_new(int w, int h)
 {
-	strcpy(dlg_in, server);
-	field_init(&dlg_f, dlg_in, sizeof(dlg_in) - 1, 1);
-	dlg = GrNewWindow(win, (WIN_W - DLG_W) / 2, (WIN_H - DLG_H) / 2, DLG_W, DLG_H,
-	                  0, C_FACE, 0);
+	dlg = GrNewWindow(win, (WIN_W - w) / 2, (WIN_H - h) / 2, w, h, 0, C_FACE, 0);
 	GrSelectEvents(dlg, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 	               GR_EVENT_MASK_BUTTON_UP);
 	GrMapWindow(dlg);
 	GrRaiseWindow(dlg);
 }
 
+static void warn_open(void)
+{
+	dlg_warn = 1;
+	dlg_new(WARN_W, WARN_H);
+}
+
+static void warn_done(int ok)
+{
+	GrDestroyWindow(dlg);
+	dlg = 0;
+	dlg_warn = 0;
+	if (ok)
+		install_pkg(1);
+	else
+		set_status("The system was not updated.");
+}
+
+static void dlg_open(void)
+{
+	dlg_warn = 0;
+	strcpy(dlg_in, server);
+	field_init(&dlg_f, dlg_in, sizeof(dlg_in) - 1, 1);
+	dlg_new(DLG_W, DLG_H);
+}
+
 static void dlg_done(int ok)
 {
 	int fd;
 
+	if (dlg_warn) {
+		warn_done(ok);
+		return;
+	}
 	GrDestroyWindow(dlg);
 	dlg = 0;
 	if (!ok || !dlg_in[0])
@@ -754,6 +827,8 @@ static void dlg_key(int ch)
 		dlg_done(1);
 	else if (ch == MWKEY_ESCAPE)
 		dlg_done(0);
+	else if (dlg_warn)
+		return;
 	else if (field_key(&dlg_f, ch, " "))
 		field_draw(&dlg_f, dlg, 14, 48, DLG_W - 28, 18, 1);
 }
@@ -761,6 +836,8 @@ static void dlg_key(int ch)
 /* a click in the text box puts the cursor there */
 static void dlg_press(int x, int y)
 {
+	if (dlg_warn)
+		return;
 	if (x >= 14 && x < DLG_W - 14 && y >= 46 && y < 68) {
 		field_click(&dlg_f, x - 14);
 		field_draw(&dlg_f, dlg, 14, 48, DLG_W - 28, 18, 1);
@@ -769,11 +846,13 @@ static void dlg_press(int x, int y)
 
 static void dlg_click(int x, int y)
 {
-	if (y < DLG_H - 32 || y >= DLG_H - 32 + BTN_H)
+	int w = dlg_warn ? WARN_W : DLG_W, h = dlg_warn ? WARN_H : DLG_H;
+
+	if (y < h - 32 || y >= h - 32 + BTN_H)
 		return;
-	if (x >= DLG_W / 2 - BTN_W - 4 && x < DLG_W / 2 - 4)
+	if (x >= w / 2 - BTN_W - 4 && x < w / 2 - 4)
 		dlg_done(1);
-	else if (x >= DLG_W / 2 + 4 && x < DLG_W / 2 + 4 + BTN_W)
+	else if (x >= w / 2 + 4 && x < w / 2 + 4 + BTN_W)
 		dlg_done(0);
 }
 

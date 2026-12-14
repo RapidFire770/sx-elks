@@ -554,6 +554,30 @@ def trash32():
     return i
 
 
+def trashfull32():
+    """the waste bin full of paper, lid off to the side (Trash not empty)"""
+    i = Icon(32)
+    # paper heaped over the rim
+    i.poly('w', [(7, 12), (7, 8), (10, 4), (13, 6), (16, 2), (19, 5), (22, 3),
+                 (25, 7), (24, 12)], outline='k')
+    i.line('d', 10, 6, 11, 11)
+    i.line('d', 16, 4, 15, 11)
+    i.line('d', 21, 5, 20, 11)
+    i.fill('y', 12, 8, 14, 10)             # a yellow note
+    i.line('k', 18, 7, 19, 10)
+    # the bin
+    i.poly('l', [(7, 12), (24, 12), (22, 30), (9, 30)], outline='k')
+    i.line('w', 8, 13, 10, 29)
+    i.line('d', 23, 13, 21, 29)
+    for x in (12, 15, 18):
+        i.line('d', x, 15, x + (1 if x > 15 else 0) - (1 if x < 15 else 0), 27)
+    i.line('k', 6, 12, 25, 12)             # rim
+    # the lid, leaning on the right side
+    i.poly('l', [(26, 9), (29, 10), (29, 29), (26, 30)], outline='k')
+    i.line('w', 27, 11, 27, 28)
+    return i
+
+
 def trash16():
     i = Icon(16)
     i.poly('l', [(3, 4), (12, 4), (11, 15), (4, 15)], outline='k')
@@ -665,7 +689,7 @@ ICONS = [
     ('desktop16', desktop16), ('colors16', colors16),
     ('files32', files32), ('files16', files16),
     ('store32', store32), ('store16', store16),
-    ('trash32', trash32), ('trash16', trash16),
+    ('trash32', trash32), ('trash16', trash16), ('trashfull32', trashfull32),
     ('clock32', clock32), ('world32', world32), ('tetris32', tetris32),
     ('app32', app32),
     ('fract32', lambda: fract(32)), ('fract16', lambda: fract(16)),

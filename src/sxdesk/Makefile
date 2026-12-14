@@ -18,13 +18,13 @@ WALLPAPERS = earth.sxw mountains.sxw logo.sxw
 
 all: sxdesk sxset sxfiles sxstore sxfract
 
-sxdesk.o: sxdesk.c icons.h sxconf.h
+sxdesk.o: sxdesk.c icons.h sxconf.h sxcpu.h
 
 sxset.o: sxset.c sxconf.h
 
 sxfiles.o: sxfiles.c fileicons.h
 
-sxstore.o: sxstore.c fileicons.h
+sxstore.o: sxstore.c fileicons.h sxcpu.h
 
 sxfract.o: sxfract.c
 

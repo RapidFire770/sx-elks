@@ -133,6 +133,7 @@ done
 
 # overlay/ and the shutdown wrapper go in after the stock programs
 export SX_POST_INSTALL="$top/tools/post-install.sh"
+export SX_KERNEL="$elks/elks/arch/i86/boot/Image"     # for the System Update
 # sample packages for the software store, packed as sx-elks-store.tar.gz
 rm -rf "$out/store" "$out/sx-elks-store.tar.gz"
 export SX_STORE_OUT="$out/store"

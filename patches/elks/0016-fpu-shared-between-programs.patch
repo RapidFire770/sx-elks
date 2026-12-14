@@ -20,8 +20,10 @@ the 387 at once spoiled each other's numbers.
   and both hung (seen in QEMU). The area is freed when the program exits
   or execs. Programs that never use the 387 cost nothing. Without a
   coprocessor nothing changes.
-- irq.c/irq.h: INT 7 goes to fpu_trap (index IDX_FPU 20) when one was
-  found. This is done last in irq_init(): printk enables interrupts, and
+- irq.c/irq.h: INT 7 goes to fpu_trap (request_intr) when one was
+  found. Upstream's trampoline table only had room for INT 0 and 2
+  (NR_INTRS 3; its PM case tests CONFIG_PMODE_286, which is never set),
+  so NR_INTRS is 8. This is done last in irq_init(): printk enables interrupts, and
   in protected mode a timer interrupt before the PIC is moved off the CPU
   exception vectors panics ("unhandled PM fault ... EXC 0008").
 - sched.c calls fpu_switch() before each task switch; exit.c and exec.c
@@ -29,21 +31,21 @@ the 387 at once spoiled each other's numbers.
 - The Fractal program (src/sxdesk/sxfract.c) uses it.
 
 diff --git a/elks/arch/i86/kernel/Makefile b/elks/arch/i86/kernel/Makefile
-index a8b0fc2..cd6590e 100644
+index 228742b8..bc742bc1 100644
 --- a/elks/arch/i86/kernel/Makefile
 +++ b/elks/arch/i86/kernel/Makefile
 @@ -39,7 +39,7 @@ OBJS  = strace.o irq.o irqtab.o process.o \
- 		entry.o signal.o timer.o softirq.o
+ 		entry.o signal.o timer.o softirq.o divzero.o nmi.o
  
  ifeq ($(CONFIG_ARCH_IBMPC), y)
--OBJS += irq-8259.o reset-ibm.o timer-8254.o divzero.o nmi.o
-+OBJS += irq-8259.o reset-ibm.o timer-8254.o divzero.o nmi.o fpu.o
+-OBJS += irq-8259.o reset-ibm.o timer-8254.o
++OBJS += irq-8259.o reset-ibm.o timer-8254.o fpu.o
  endif
  
  ifeq ($(CONFIG_ARCH_PC98), y)
 diff --git a/elks/arch/i86/kernel/fpu.c b/elks/arch/i86/kernel/fpu.c
 new file mode 100644
-index 0000000..c92ae68
+index 00000000..c92ae680
 --- /dev/null
 +++ b/elks/arch/i86/kernel/fpu.c
 @@ -0,0 +1,176 @@
@@ -224,10 +226,21 @@ index 0000000..c92ae68
 +    }
 +}
 diff --git a/elks/arch/i86/kernel/irq.c b/elks/arch/i86/kernel/irq.c
-index 1e29540..02ac301 100644
+index 54eb082d..2221c1c8 100644
 --- a/elks/arch/i86/kernel/irq.c
 +++ b/elks/arch/i86/kernel/irq.c
-@@ -170,4 +170,16 @@ void INITPROC irq_init(void)
+@@ -34,7 +34,9 @@
+ #elif defined(CONFIG_PMODE_286)
+ #define NR_INTRS    0x11            /* catch INT 10h */
+ #else
+-#define NR_INTRS    3               /* catch INT 0/2 (DIV0, NMI) */
++/* SX-ELKS: and INT 7 for the 387 (fpu.c). The PM kernel comes here too:
++ * its config name is CONFIG_286_PMODE. */
++#define NR_INTRS    8               /* catch INT 0/2/7 (DIV0, NMI, FPU) */
+ #endif
+ 
+ #define MAX_TRAMP   (16+NR_INTRS)   /* # static trampolines allocated */
+@@ -176,4 +178,14 @@ void INITPROC irq_init(void)
  
      enable_timer_tick();        /* reprogram timer for 100 HZ */
  #endif
@@ -238,14 +251,12 @@ index 1e29540..02ac301 100644
 +     * printk enables interrupts (dmesg_addch): in protected mode a timer
 +     * interrupt before the PIC is moved off the CPU exceptions panics.
 +     */
-+    if (fpu_init()) {
-+        irq_action[IDX_FPU] = fpu_trap;         /* INT 7 coprocessor not available */
-+        int_handler_add(IDX_FPU, 0x07, _irqit);
-+    }
++    if (fpu_init())
++        request_intr(7, fpu_trap, INT_GENERIC); /* INT 7 coprocessor not available */
 +#endif
  }
 diff --git a/elks/fs/exec.c b/elks/fs/exec.c
-index 75df184..bb18df0 100644
+index 75df1846..bb18df0d 100644
 --- a/elks/fs/exec.c
 +++ b/elks/fs/exec.c
 @@ -603,6 +603,7 @@ static void FARPROC finalize_exec(struct inode *inode, segment_s *seg_code,
@@ -257,20 +268,10 @@ index 75df184..bb18df0 100644
      /* Close required files */
      i = 0;
 diff --git a/elks/include/arch/irq.h b/elks/include/arch/irq.h
-index 086d54b..1967a22 100644
+index fdbec662..99cec790 100644
 --- a/elks/include/arch/irq.h
 +++ b/elks/include/arch/irq.h
-@@ -7,7 +7,8 @@
- #define IDX_DIVZERO     17
- #define IDX_NMI         18
- #define IDX_NECV25_IBRK 19      /* NEC V25 specific IO Break Exception */
--#define NR_IRQS         20      /* = # IRQs plus special indexes above */
-+#define IDX_FPU         20      /* SX-ELKS: INT 7 coprocessor not available */
-+#define NR_IRQS         21      /* = # IRQs plus special indexes above */
- 
- #define INT_GENERIC  0  // use the generic interrupt handler (aka '_irqit')
- #define INT_SPECIFIC 1  // use a specific interrupt handler
-@@ -31,6 +32,8 @@ void idle_halt(void);
+@@ -24,6 +24,8 @@ void idle_halt(void);
  void div0_handler(int irq, struct pt_regs *regs);
  void nmi_handler(int irq, struct pt_regs *regs);
  void ibrk_handler(int irq, struct pt_regs *regs); /* NEC V25 specific IO Break handler */
@@ -280,7 +281,7 @@ index 086d54b..1967a22 100644
  /* irq-8259.c, irq-8018x.c, irq-necv25.c */
  void initialize_irq(void);
 diff --git a/elks/include/linuxmt/sched.h b/elks/include/linuxmt/sched.h
-index b54721d..706be8d 100644
+index b54721df..706be8d8 100644
 --- a/elks/include/linuxmt/sched.h
 +++ b/elks/include/linuxmt/sched.h
 @@ -173,6 +173,15 @@ extern unsigned int get_ustack(struct task_struct *,int);
@@ -300,7 +301,7 @@ index b54721d..706be8d 100644
  extern int run_init_process(const char *cmd);
  extern int run_init_process_sptr(const char *cmd, char *sptr, int slen);
 diff --git a/elks/kernel/exit.c b/elks/kernel/exit.c
-index 12a7f2c..1be8bac 100644
+index 12a7f2c3..1be8bac8 100644
 --- a/elks/kernel/exit.c
 +++ b/elks/kernel/exit.c
 @@ -140,6 +140,7 @@ void do_exit(int status)
@@ -312,7 +313,7 @@ index 12a7f2c..1be8bac 100644
      for (i = 0; i < MAX_SEGS; i++) {
          if (current->mm[i])
 diff --git a/elks/kernel/sched.c b/elks/kernel/sched.c
-index 2582c44..b28aa76 100644
+index 2582c44b..b28aa763 100644
 --- a/elks/kernel/sched.c
 +++ b/elks/kernel/sched.c
 @@ -120,6 +120,7 @@ void schedule(void)

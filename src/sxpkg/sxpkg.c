@@ -34,6 +34,15 @@
  * partition, replacing the program that is there (written beside it first,
  * so a failed write leaves the old one). Its version is kept in SYS_VER.
  * It can't be removed. The build makes one (tools/post-install.sh).
+ *
+ * A system update can also carry the kernel, as sys/lib/linux.new (a name
+ * older sxpkg programs simply copy to /lib, out of harm's way). Once every
+ * other file is in place it becomes /linux, which the boot sector loads by
+ * name; the kernel that was there is kept as /linux.old until the next
+ * update. The kernel is the protected-mode one, so a card running the
+ * real-mode kernel (the -rm image) keeps its own. If the power goes off
+ * while the kernel is replaced the card may not start, which is why the
+ * Store warns first.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +54,7 @@
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include "sxcpu.h"
 
 #ifndef DATA
 #define DATA		"/data"
@@ -58,6 +68,10 @@
 #define SYSROOT		""		/* a test folder, for trying it on a PC */
 #endif
 #define SYS_VER		SYSROOT "/etc/sxsys.ver"
+#define KERNEL		SYSROOT "/linux"
+#define KERNEL_OLD	SYSROOT "/linux.old"
+#define KERNEL_NEW	SYSROOT "/lib/linux.new"
+#define KERNEL_ENTRY	"sys/lib/linux.new"	/* its name in the package */
 #define MAXFILES	64
 #define MAXDIRS		16
 #define INFOMAX		1024
@@ -380,11 +394,34 @@ static void read_line(const char *path, char *out, int max)
 	out[strcspn(out, "\r\n")] = '\0';
 }
 
+/*
+ * Put the new kernel (KERNEL_NEW, already written) in place of /linux.
+ * Every step is a link or an unlink, so there is always a whole kernel
+ * under /linux or /linux.old, and the old one is put back if a step fails.
+ */
+static int kernel_install(void)
+{
+	unlink(KERNEL_OLD);
+	if (link(KERNEL, KERNEL_OLD) < 0 && errno != ENOENT) {
+		fprintf(stderr, "sxpkg: can't keep the old kernel as %s\n", KERNEL_OLD);
+		return -1;
+	}
+	unlink(KERNEL);
+	if (link(KERNEL_NEW, KERNEL) < 0) {
+		fprintf(stderr, "sxpkg: can't put the new kernel in place\n");
+		link(KERNEL_OLD, KERNEL);
+		return -1;
+	}
+	unlink(KERNEL_NEW);
+	sync();
+	return 0;
+}
+
 static int sys_install(const char *file, int yes)
 {
 	char name[PATHLEN], path[PATHLEN], tmp[PATHLEN], ver[16], old[16], *slash;
 	long size, total = 0;
-	int fd, type, out, r = 0, count = 0, mode;
+	int fd, type, out, r = 0, count = 0, mode, kernel = 0;
 
 	fd = open(file, O_RDONLY);
 	if (fd < 0)
@@ -399,16 +436,24 @@ static int sys_install(const char *file, int yes)
 			die("a system update holds app.txt and sys/ only, not", name);
 		if (type != '0' && type != '\0')
 			die("only plain files can be installed, not", name);
+		if (!strcmp(name, KERNEL_ENTRY))
+			kernel = 1;
 		total += size;
 		count++;
 		if (body(fd, size, -1) < 0)
 			die("the package is cut short:", file);
 	}
+	if (kernel && !running_pm())
+		kernel = -1;		/* real-mode card: it keeps its kernel */
 	value(info, "version", ver, sizeof(ver));
 	read_line(SYS_VER, old, sizeof(old));
 	printf("System update %s: %d file%s, %ld KB\n", ver, count,
 	       count == 1 ? "" : "s", (total + 1023) / 1024);
 	printf("(system now: version %s)\n", old[0] ? old : "?");
+	if (kernel > 0)
+		printf("It replaces the kernel too. If the power goes off while it"
+		       " does, the card may not start and must be written again:"
+		       " copy your files somewhere safe first.\n");
 	if (!yes && !ask("Update the system?")) {
 		printf("Nothing changed.\n");
 		return 1;
@@ -418,6 +463,10 @@ static int sys_install(const char *file, int yes)
 	lseek(fd, 0L, SEEK_SET);
 	while (r == 0 && next_entry(fd, name, &size, &type)) {
 		if (strncmp(name, "sys/", 4)) {
+			body(fd, size, -1);
+			continue;
+		}
+		if (kernel < 0 && !strcmp(name, KERNEL_ENTRY)) {
 			body(fd, size, -1);
 			continue;
 		}
@@ -458,6 +507,17 @@ static int sys_install(const char *file, int yes)
 		       " rest are as they were.\n");
 		return 1;
 	}
+	if (kernel > 0) {
+		if (kernel_install() < 0) {
+			unlink(KERNEL_NEW);
+			printf("The programs are new; the kernel is the one that was"
+			       " there.\n");
+			return 1;
+		}
+		printf("  %s\n", KERNEL);
+	} else if (kernel < 0)
+		printf("This card runs the real-mode kernel, which stays: write the"
+		       " card again to get a new one.\n");
 	fd = open(SYS_VER, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd >= 0) {
 		write(fd, ver, strlen(ver));
