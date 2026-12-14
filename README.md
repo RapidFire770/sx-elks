@@ -342,6 +342,21 @@ On the laptop, open the Store, press Server... and type the PC's address
 - A package can't replace a program in `/data/bin` that another package
   installed.
 
+### Music Player
+
+A Store package (Store > Sound > Music Player): it plays MIDI songs
+(`.mid`, the small music files of PC games and keyboards) on the FM sound
+chip. Start > Sound > Music Player lists the songs in `/data/music` (put
+yours there) and three samples that come with it (Ode to Joy, Greensleeves,
+the Minuet in G). Double-click a song or press Play (Enter); Stop (Esc);
+Next (N). It goes on to the next song by itself. Double-clicking a `.mid`
+in Files plays it in the open player, or opens one.
+
+It has 9 voices, the 16 General MIDI instrument families as FM sounds made
+for it, and a drum kit for MIDI channel 10, so songs sound like an old
+AdLib card, not like the original instruments. `sxmusic -t FILE.mid`
+plays a song in the Terminal, without the window.
+
 ### Backup
 
 Backup (desktop icon, or Start > System > Backup) copies your settings and

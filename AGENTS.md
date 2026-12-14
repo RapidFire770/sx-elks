@@ -41,6 +41,7 @@ The repo is public. Our own files are GPL v2 (like ELKS).
 | `src/nettime/` | Sets the clock from an HTTP `Date:` header (ELKS programs only get TCP, so no NTP). |
 | `src/nicinfo/` | Finds the RTL8019AS and prints its port, IRQ, MAC and the `ne0=` line. |
 | `src/usbinfo/` | Probes the CH375B USB chip (port 0x260; `all` tries others) and, with a stick in, prints its size and partition table. Read-only; the base for a USB disk driver. |
+| `src/sxmusic/` | The Music Player (`sxmusic`): plays MIDI files on the FM chip. Store package `music` only, not in the image: its Makefile installs to `$SX_PKGBIN` (`work/pkgbin`, set by `build.sh`) and `post-install.sh` packs it with `songs/*.mid`. The sample songs are made by `mksongs.py` (public-domain tunes, our own arrangements) and kept in git. |
 | `src/sxsound/` | `sxsound`: finds the FM chip, plays a chord or a named desktop sound (uses `../sxdesk/sxopl.h`). |
 | `src/fputest/` | Checks a 287/387 is present and correct. |
 | `tools/post-install.sh` | Runs inside the ELKS image build: shutdown wrapper, `overlay/`, `/data`, PATH, sample packages, the System Update package and `/etc/sxsys.ver`. |
@@ -48,7 +49,7 @@ The repo is public. Our own files are GPL v2 (like ELKS).
 | `tools/expand-card.sh` | Adds the FAT32 data partition after the 64 MB ELKS partition. |
 | `tools/fetch-image.sh` | Downloads the nightly into the 86Box VM (defaults to the real-mode image). |
 | `tools/mkpkg.sh` | Makes an `sxpkg` package (`app.txt`, `bin/`, `lib/`). Its header documents `category=` and the `lib/icon32.txt` / `icon16.txt` icon files. |
-| `tools/pkg-icons/` | Icons for the sample Store packages (`<id>32.txt`, letter art like `icons.h`), written by `gen_icons.py`; `post-install.sh` puts each in its package as `lib/icon32.txt`. |
+| `tools/pkg-icons/` | Icons for the sample Store packages (`<id>32.txt`, and `<id>16.txt` where the shrunk one looks poor; letter art like `icons.h`), written by `gen_icons.py`; `post-install.sh` puts them in the package as `lib/icon32.txt` / `icon16.txt`. A small icon must show on the navy of a selected menu item too. |
 | `tools/cloud-toolchain.sh` | Builds ia16-elf-gcc where ELKS's `tools/build.sh` can't download its sources (cloud containers): same commits, fetched with git, system GMP/MPFR/MPC. |
 | `tools/upstream-check.sh` | Lists new upstream ELKS / Microwindows commits since `versions.env`, checks every patch still applies to upstream master; `--bump` points `versions.env` at master. |
 | `tools/store-server.py` | LAN server for the Store (port 8386); `--github` pulls the nightly packages, including System Update. Also the Backup app's server: `PUT /backup/NAME.tar` (chunked), `GET /backups.txt` (`name\|KB\|date`), `GET /backups/NAME.tar`; files in `<folder>/backups/`, never overwritten. |
@@ -137,6 +138,9 @@ Things the build relies on:
   repeat builds work in the same tree.
 - Without `xxd`, `bootblocks/mbr_autogen.c` is left empty and a later run
   fails in `makeboot.c`; install `xxd`, then delete `bootblocks/mbr.bin`.
+- A program that only ships as a Store package installs to `$SX_PKGBIN`
+  (`work/pkgbin`, emptied by `build.sh` before the programs are built)
+  instead of the root file system; `post-install.sh` packs it from there.
 - New programs must be added to `src/<dir>/Makefile`'s `install` target,
   and to the System Update list in `tools/post-install.sh` if the Store
   should update them.
@@ -294,6 +298,12 @@ These each cost a debugging session. Check new code against them.
   cluster summary wrong". Those two are normal; anything else is not.
 - ELKS `printf("%.0f")` prints a trailing point (`84.`).
 - ELKS programs get TCP only from ktcp (no UDP, so no NTP). No TLS.
+- `kill(pid, 0)` fails with EINVAL on ELKS (signal 0 isn't allowed), so it
+  can't tell whether a process exists. To find another running copy of a
+  GUI program, look for a window whose `GrGetWindowInfo` `processid` is
+  that pid (`sxmusic` does this).
+- `gettimeofday` and `select` timeouts move in 10 ms steps (the 100 Hz
+  timer).
 - Ctrl+Alt+Del is an immediate reset with no sync. Don't tell users to use
   it as a way out; Ctrl+A leaves the desktop, Ctrl+Alt+Backspace is the
   emergency stop.
@@ -433,7 +443,8 @@ and scroll bar; copy and paste; PS/2 wheel support; Store and LAN store
 server; `sxpkg` packages on `/data` (with their own category and icons); Backup to the store server; System Update of the kernel and the
 desktop programs from the nightly (never `/bootopts`, `/etc` or user files;
 the Store warns before it; real-mode cards keep their kernel);
-387 sharing and the Fractal demo; network with DHCP, telnetd, ftpd and
+387 sharing and the Fractal demo; desktop sounds on the FM chip and a
+Music Player for MIDI songs (Store); network with DHCP, telnetd, ftpd and
 `nettime`; Ctrl+Alt+Backspace emergency stop and a speaker tone on kernel
 panic.
 

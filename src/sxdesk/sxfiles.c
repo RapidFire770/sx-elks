@@ -7,8 +7,8 @@
  * (off at start, as Josh asked); each tab remembers both folders.
  *
  * Mouse: click selects, double-click opens (a folder opens in place, a
- * text file in the Text Editor, a .jpg in the Image Viewer, a program
- * runs). Right-click a file, a folder, the empty part of the list or a
+ * text file in the Text Editor, a .jpg in the Image Viewer, a .mid in the
+ * Music Player if it is installed, a program runs). Right-click a file, a folder, the empty part of the list or a
  * tab for a menu. A .tar package installs with sxpkg (in a Terminal).
  * The wheel scrolls. Click a tab to switch, "+" for a new tab.
  *
@@ -54,6 +54,7 @@
 
 #define PANES_FILE	"/etc/sxfiles.panes"	/* "on": two panes at start */
 #define HOME_FILE	"/etc/sxfiles.home"	/* the folder Files opens in */
+#define MUSIC_PLAYER	"/data/bin/sxmusic"	/* the Store's Music Player */
 
 /* layout */
 #define WIN_W0		520
@@ -1007,6 +1008,14 @@ static void open_entry(int p, int i, int with_editor)
 	dot = strrchr(e->name, '.');
 	if (dot && (!strcmp(dot, ".jpg") || !strcmp(dot, ".jpeg") || !strcmp(dot, ".JPG"))) {
 		run("nxjpeg", path);
+		return;
+	}
+	if (dot && (!strcmp(dot, ".mid") || !strcmp(dot, ".MID"))) {
+		/* a song: the Music Player, if it is installed from the Store */
+		if (access(MUSIC_PLAYER, X_OK) == 0)
+			run(MUSIC_PLAYER, path);
+		else
+			message("Files", "To play songs, get the Music Player from the Store.");
 		return;
 	}
 	if (dot && (!strcmp(dot, ".tar") || !strcmp(dot, ".TAR"))) {

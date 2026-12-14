@@ -78,6 +78,20 @@ if [ -n "${SX_STORE_OUT:-}" ]; then
     storepkg tetris tetris "Text Tetris" games "Tetris in a Terminal"
 fi
 
+# the Music Player (src/sxmusic) is only in the Store: build.sh puts it in
+# SX_PKGBIN. Its sample songs go to /data/lib/music, where it looks.
+if [ -n "${SX_STORE_OUT:-}" ] && [ -f "${SX_PKGBIN:-}/sxmusic" ]; then
+    pkg=$(mktemp -d)
+    mkdir "$pkg/bin" "$pkg/lib"
+    cp "$SX_PKGBIN/sxmusic" "$pkg/bin/sxmusic"
+    cp "$top"/src/sxmusic/songs/*.mid "$pkg/lib/"
+    cp "$top/tools/pkg-icons/music32.txt" "$pkg/lib/icon32.txt"
+    cp "$top/tools/pkg-icons/music16.txt" "$pkg/lib/icon16.txt"
+    printf 'id=music\nname=Music Player\nversion=1.0\nrun=sxmusic\nterm=no\ncategory=sound\nabout=Plays MIDI songs (.mid) on the sound chip\n' > "$pkg/app.txt"
+    "$top/tools/mkpkg.sh" "$pkg" "$SX_STORE_OUT/music.tar"
+    rm -rf "$pkg"
+fi
+
 # System Update (sxpkg's system=yes package): the kernel, the desktop
 # programs and apps of this build and the stock programs we patch (ktcp,
 # shutdown), so a card can be brought up to date from the Store instead of

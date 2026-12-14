@@ -808,10 +808,37 @@ def train32():
     return i
 
 
+def music32():
+    i = Icon(32)
+    i.oval('B', 3, 21, 12, 28, outline='b')    # two notes joined by a beam
+    i.oval('B', 18, 18, 27, 25, outline='b')
+    i.fill('b', 11, 6, 12, 24)                 # stems
+    i.fill('b', 26, 3, 27, 21)
+    i.poly('b', [(11, 6), (27, 2), (27, 6), (11, 10)])
+    i.line('w', 5, 23, 7, 22)                  # shine
+    i.line('w', 20, 20, 22, 19)
+    return i
+
+
+def music16():
+    i = Icon(16)
+    i.fill('k', 5, 3, 5, 12)                   # stems and beam
+    i.fill('k', 12, 1, 12, 10)
+    i.poly('k', [(5, 3), (12, 1), (12, 3), (5, 5)])
+    i.fill('B', 2, 11, 5, 13)                  # note heads, bright so they
+    i.fill('B', 1, 12, 6, 12)                  # show on a selected menu item
+    i.fill('B', 9, 9, 12, 11)
+    i.fill('B', 8, 10, 13, 10)
+    i.px('w', 2, 11)
+    i.px('w', 9, 9)
+    return i
+
+
 PKG_ICONS = [
     ('pong', pong32), ('invaders', invaders32), ('matrix', matrix32),
-    ('ttyclock', bigclock32), ('sl', train32),
+    ('ttyclock', bigclock32), ('sl', train32), ('music', music32),
 ]
+PKG_ICONS16 = [('music', music16)]
 
 
 def find_font(size):
@@ -881,6 +908,9 @@ def main():
         with open(os.path.join(pkgdir, name + '32.txt'), 'w') as f:
             f.write('\n'.join(ic.text()) + '\n')
         previews.append(ic)
+    for name, fn in PKG_ICONS16:
+        with open(os.path.join(pkgdir, name + '16.txt'), 'w') as f:
+            f.write('\n'.join(fn().text()) + '\n')
 
     # preview sheet, 4x zoom
     sheet = Image.new('RGB', (len(previews) * 36, 36), (192, 192, 192))
