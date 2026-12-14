@@ -126,7 +126,9 @@ rm -f extapps/microwindows/src/bin/nano-x   # relink if the variant changed
 make -C extapps/microwindows/src -f Makefile.elks NANOX_HEAP=$nanox_heap
 make
 
-# our own programs
+# our own programs; those only in Store packages go to SX_PKGBIN
+export SX_PKGBIN="$top/work/pkgbin"
+rm -rf "$SX_PKGBIN"
 for d in "$top"/src/*/; do
     [ -f "$d/Makefile" ] && make -C "$d" ELKS="$elks" install
 done
