@@ -50,6 +50,7 @@ pm_config() {
     sed -i -e '/^CONFIG_RAMDISK_/d' "$1"
     set_config "$1" BLK_DEV_ATA_CF y
     set_config "$1" BLK_DEV_FD y
+    set_config "$1" BLK_DEV_CH375 y     # USB stick (patches/elks/0020)
 }
 
 top=$(cd "$(dirname "$0")" && pwd)

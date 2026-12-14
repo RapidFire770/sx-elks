@@ -26,6 +26,7 @@
     - In progress 2026-12-14 (PR 41): the chip is a CH375B at port 0x260 (from the laptop's DOS CONFIG.SYS). New `usbinfo` command finds it and, with a stick plugged in, shows the stick's size and partitions (read only). Josh: please run `usbinfo` on the laptop with and without a stick and send the output. The USB disk driver comes next.
     - 2026-12-14 (PR 42): on the laptop usbinfo found the chip (version 55, a CH375B) and saw the stick come and go, but starting the stick gave status 51, an old answer read too soon. usbinfo now waits for the stick, resets the USB bus and retries, printing each step. Josh: please run `usbinfo` with a stick in once more after the next System Update.
     - 2026-12-14: with PR 42 usbinfo works on the laptop: the stick starts (status 14) and reads, a 29 GB stick with a GPT partition table. Next: the USB disk driver, which has to read GPT tables too.
+    - In progress 2026-12-14 (PR 46): a USB stick driver in the kernel (protected-mode image). It reads GPT and MBR partition tables, so Josh's FAT32 stick should open. Files > View > USB Stick opens the stick (and a "USB Stick" desktop icon can be added); View > Eject USB Stick says when it is safe to pull it out. Checked in QEMU with a stand-in CH375 chip and a GPT FAT32 stick: browsing, copying files both ways (byte-identical on the PC), eject, "No USB stick found" without one, Shut Down with the stick in, both disks clean afterwards. Josh: please try it on the laptop with the stick.
 - [ ] A backup and restore tool for the users OS settings and files. Can backup to a mounted USB or to a configured software store server that is online.
     - In progress 2026-12-14 (PR 41): new Backup app (desktop icon, Start > Programs) backs up settings (/etc, /bootopts, /root) and /data to the store server, lists the backups and restores one. Checked in QEMU on both images (back up, change and delete files, restore, file dates kept, clean shutdown). Backup to a USB stick comes with the USB driver.
     - 2026-12-14: Josh confirmed backup and restore to the store server on the laptop. Left open for backing up to a USB stick, which comes with the USB driver.
@@ -34,11 +35,11 @@
 - [x] Start menu can have sub categories for programs (Games, Office, Development, Accessories, etc.)
     - The software store should sort installable programs into these categories.
     - Done 2026-12-14 (PR 42): the Start menu now has Accessories, Games, Graphics, System (and Development, Internet, Office, Sound, Other once programs are in them) straight in it, as Josh chose. Packages pick theirs with category= in app.txt; the Store lists programs under a heading for each category. Checked in QEMU on both images and on the nightly, including installing from the Store.
-- [ ] Check into the audio support for the sound chip.
+- [x] Check into the audio support for the sound chip.
     - Making music player installable from the store app.
     - Possibility of some simple sound effects for the desktop that can make use of the laptops sound. Example: a sound for when an error message occurs or the confirmation for file deletion.
     - Done 2026-12-14 (PR 44): desktop sounds on the FM chip: a chime at start-up, a question sound for Shut Down and Files' Delete, an error sound, and a goodbye on Shut Down. Settings > Desktop > "Play desktop sounds" turns them off; `sxsound` tests the chip. Josh confirmed them on the laptop (the sounds themselves may be changed later).
-    - In progress 2026-12-14 (PR 45): the Music Player, a Store package (Sound category). It plays MIDI songs (.mid) from /data/music and three samples on the FM chip; Files opens .mid songs in it. Checked in QEMU (install from a package, Start menu, all three songs, Files). Tick after a listen on the laptop.
+    - Done 2026-12-14 (PR 45): the Music Player, a Store package (Sound category). It plays MIDI songs (.mid) from /data/music and three samples on the FM chip; Files opens .mid songs in it. Checked in QEMU, and Josh confirmed it installs from the Store and plays the samples on the laptop.
 - [ ] Print server that runs on a local network PC like the Software Store. Detects connected printers on the PC and software on the Book386 can send a document and its print settings to the server and it will then print it.
 
 ### Software Store - New Software

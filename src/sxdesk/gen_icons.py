@@ -590,6 +590,40 @@ def trash16():
     return i
 
 
+# ---------- USB stick ----------
+
+def usb32():
+    """a USB stick lying on its side: blue body, metal plug on the left"""
+    i = Icon(32)
+    i.fill('l', 1, 11, 9, 20)              # the metal plug
+    i.box('k', 1, 11, 9, 20)
+    i.line('w', 2, 12, 8, 12)
+    i.fill('k', 3, 14, 4, 15)              # its two square holes
+    i.fill('k', 6, 14, 7, 15)
+    i.poly('B', [(9, 8), (28, 8), (30, 10), (30, 21), (28, 23), (9, 23)],
+           outline='k')                    # the body
+    i.line('C', 10, 9, 27, 9)              # shine along the top
+    i.line('b', 10, 22, 28, 22)            # shade along the bottom
+    i.fill('w', 13, 13, 24, 18)            # the label
+    i.box('k', 13, 13, 24, 18)
+    i.line('k', 15, 15, 22, 15)
+    i.oval('R', 26, 14, 28, 17)            # its light
+    return i
+
+
+def usb16():
+    i = Icon(16)
+    i.fill('l', 0, 5, 4, 10)
+    i.box('k', 0, 5, 4, 10)
+    i.px('k', 2, 7)
+    i.fill('B', 4, 3, 15, 12)
+    i.box('k', 4, 3, 15, 12)
+    i.line('C', 5, 4, 14, 4)
+    i.fill('w', 7, 6, 12, 9)
+    i.box('k', 7, 6, 12, 9)
+    return i
+
+
 def backup32():
     """a floppy disk with a green arrow going up off it (Backup)"""
     i = Icon(32)
@@ -719,6 +753,7 @@ ICONS = [
     ('store32', store32), ('store16', store16),
     ('trash32', trash32), ('trash16', trash16), ('trashfull32', trashfull32),
     ('backup32', backup32), ('backup16', backup16),
+    ('usb32', usb32), ('usb16', usb16),
     ('clock32', clock32), ('world32', world32), ('tetris32', tetris32),
     ('app32', app32),
     ('fract32', lambda: fract(32)), ('fract16', lambda: fract(16)),

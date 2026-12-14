@@ -22,7 +22,7 @@ sxdesk.o: sxdesk.c icons.h sxconf.h sxcpu.h sxcat.h sxopl.h
 
 sxset.o: sxset.c sxconf.h sxopl.h
 
-sxfiles.o: sxfiles.c fileicons.h sxopl.h
+sxfiles.o: sxfiles.c fileicons.h sxopl.h sxusb.h
 
 sxstore.o: sxstore.c fileicons.h sxcpu.h sxnet.h sxcat.h
 

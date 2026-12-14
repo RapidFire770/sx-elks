@@ -91,7 +91,7 @@
 enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_RUNBOX,
 	A_SETTINGS, A_CALENDAR, A_REFRESH, A_OPEN_ICON, A_TASK_RESTORE,
 	A_TASK_MIN, A_TASK_CLOSE, A_APP, A_APP_TERM, A_TRASH, A_ADD_ICON,
-	A_REMOVE_ICON, A_LINE_UP, A_EMPTY_TRASH, A_NONE };
+	A_REMOVE_ICON, A_LINE_UP, A_EMPTY_TRASH, A_USB, A_NONE };
 
 struct mitem {
 	const char *label;
@@ -219,7 +219,7 @@ static struct mitem start_menu[NCAT + NITEMS(start_tail)];
 static int nstart;
 
 /* desktop right-click > Add Icon: the programs that have no icon yet */
-#define NKNOWN		13
+#define NKNOWN		14
 static struct mitem add_menu[NKNOWN + MAXAPPS];
 
 static struct {
@@ -259,6 +259,7 @@ static const struct dicon known_icons[NKNOWN] = {
 	{ "Tetris",       ic_tetris32,   ic_tetris16,   A_RUN,   "nxtetris" },
 	{ "Fractal",      ic_fract32,    ic_fract16,    A_RUN,   "sxfract" },
 	{ "Backup",       ic_backup32,   ic_backup16,   A_RUN,   "sxbackup" },
+	{ "USB Stick",    ic_usb32,      ic_usb16,      A_USB,   NULL },
 };
 #define NDEFAULT	8
 #define ICONS_FILE	"/etc/sxdesk.icons"	/* see sxconf.h */
@@ -1867,6 +1868,9 @@ static void do_action(char act, const char *arg)
 		break;
 	case A_EMPTY_TRASH:		/* Files asks, then empties it */
 		run("sxfiles", "EmptyTrash");
+		break;
+	case A_USB:			/* Files mounts the stick and shows it */
+		run("sxfiles", "/usb");
 		break;
 	case A_IMAGE:
 		open_image_viewer();

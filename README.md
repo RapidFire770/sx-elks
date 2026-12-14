@@ -357,6 +357,26 @@ for it, and a drum kit for MIDI channel 10, so songs sound like an old
 AdLib card, not like the original instruments. `sxmusic -t FILE.mid`
 plays a song in the Terminal, without the window.
 
+### USB stick
+
+The laptop's USB port (a CH375B chip) can read and write a USB stick with
+a FAT or FAT32 partition, the way PCs format them (GPT or the older MBR
+partition table both work). Only the protected-mode image has the driver.
+
+- Plug the stick in, then open it: Files > View > USB Stick, or a "USB
+  Stick" desktop icon (right-click the desktop > Add Icon > USB Stick).
+  Files mounts it on `/usb` and shows it. Copy files to and from it like
+  any other folder.
+- Before you pull it out: Files > View > Eject USB Stick. That writes
+  everything still waiting to go to the stick and says when it can come
+  out. Shut Down also puts everything on it first.
+- From the Terminal: `mount /dev/usba1 /usb` (`usba2`.. for other
+  partitions, `usba` for a stick with no partition table), then `sync` and
+  `umount /usb` before pulling it out.
+- Like `/data`, names are 8.3 when written (long names from a PC show cut
+  to 14 characters). The chip moves one 512-byte sector at a time, so big
+  files take a while.
+
 ### Backup
 
 Backup (desktop icon, or Start > System > Backup) copies your settings and
