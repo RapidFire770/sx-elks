@@ -108,8 +108,8 @@ hardware facts, pitfalls and the project's rules.
   Add Icon (any program, installed ones too) and Line Up Icons, or an icon
   for Remove from Desktop. The icons are kept in `/etc/sxdesk.icons`
   ("column row name" lines; delete the file for the starting set).
-- Wallpaper: the Earth on a starry black desktop (default), Mountains (a
-  full-screen night scene), Logo, or none. Wallpapers are `.sxw` files in
+- Wallpaper: Logo (default, the quickest to draw), the Earth on a starry
+  black desktop, Mountains (a full-screen night scene), or none. Wallpapers are `.sxw` files in
   `/lib/sxdesk/`, made by `src/sxdesk/mkwall.py` and `mkart.py` (16
   colours, drawn straight from the file so they use almost no memory).
 - Taskbar with a Start button, a button for each open window, free memory
@@ -156,12 +156,16 @@ hardware facts, pitfalls and the project's rules.
   Folder, New Text File, Open Terminal Here and Refresh. Copy and Move work
   on whole folders. View > Two Panes (off at first, remembered in
   `/etc/sxfiles.panes`) shows two folders side by side, with Copy/Move to
-  Other Pane; Tab switches panes.
+  Other Pane; Tab switches panes. View > Set as Home Folder makes the
+  folder shown the one Files opens in (for example `/data`; kept in
+  `/etc/sxfiles.home`), and View > Home Folder goes back to it.
 - Trash: Delete in Files moves things to a trash folder on the same disk
   (`/trash`, or `/data/trash` for the data partition; each item kept under
   a number with a `.inf` file saying where it came from). The desktop's
   Trash icon or View > Trash shows them by name: right-click to Restore or
-  Delete for Good, or File > Empty Trash. The `/tmp` RAM disk has no Trash,
+  Delete for Good, or File > Empty Trash. The desktop's Trash icon shows
+  paper in the bin while anything is in the Trash; right-click it for Empty
+  Trash (Files opens on the Trash and asks first). The `/tmp` RAM disk has no Trash,
   so Files says when a delete there can't be undone. Space in the Trash is
   only freed when it is emptied.
 - Rename and move work on the data partition and for folders
@@ -285,12 +289,17 @@ just serves the folder (the same packages are in the nightly release's
 
 **System Update.** The packages include `sxsys.tar`, shown in the Store as
 System Update with the build's version (`YYMMDD.HHMM` of the commit). It
-replaces the desktop programs and apps on the card (`/bin`: sxdesk, Files,
-Store, Settings, sxpkg, Nano-X and the nx programs, `/lib/sxdesk`
-wallpapers) with the ones from that build; restart afterwards. The kernel,
-`/bootopts` and your settings in `/etc` are left as they are, so changes to
-the kernel or the boot setup still need the card written again. The card's
-own version is in `/etc/sxsys.ver`. A System Update can't be removed.
+replaces the kernel (`/linux`), the desktop programs and apps on the card
+(`/bin`: sxdesk, Files, Store, Settings, sxpkg, Nano-X and the nx programs,
+`ktcp`, `/lib/shutdown.bin`, `/lib/sxdesk` wallpapers) with the ones from
+that build; restart afterwards. Because it replaces the kernel, the Store
+warns first: if the power goes off while it runs, the card may not start
+and has to be written again, so copy your files somewhere safe before
+updating. The kernel is replaced last, and the one before is kept as
+`/linux.old`. A card running the real-mode image keeps its kernel (the
+update carries the protected-mode one). `/bootopts` and your settings in
+`/etc` are left as they are, so changes to the boot setup still need the
+card written again. The card's own version is in `/etc/sxsys.ver`. A System Update can't be removed.
 
 On the laptop, open the Store, press Server... and type the PC's address
 (for example `192.168.1.20`; `:8386` is added). It is kept in

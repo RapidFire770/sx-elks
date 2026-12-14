@@ -12,10 +12,15 @@
 ## Features and Software:
 ### OS
 - [ ] Look into a way to keep our kernel up to date when new versions are published to the main ELKS operating system release.
+    - In progress 2026-12-14 (PR 40): tools/upstream-check.sh and a weekly GitHub check (an issue labelled "upstream" lists new ELKS and Nano-X commits and any of our patches that no longer apply). This PR also moves to the latest ELKS and Nano-X. Both images checked in QEMU; tick once the nightly is checked.
 - [ ] The laptops store will be able to do the update the kernel along with all other software we change and make, but it will have a warning to the user that if anything goes wrong the card will require re-flashing so they should make sure their files are backed up before updating.
+    - In progress 2026-12-14 (PR 40): System Update now replaces the kernel (old one kept as /linux.old) plus ktcp and shutdown; the Store warns first. Checked in QEMU (update, restart, clean shutdown). Needs a laptop check: the first update after this still uses the card's old sxpkg, so the kernel goes in on the second update (or after writing the card once).
 - [ ] Default wallpaper in new builds to the logo wallpaper as it gives the best performance of the image based backgrounds.
+    - In progress 2026-12-14 (PR 40): Logo is the default. Seen in QEMU.
 - [ ] Able to set the home / default folder to open to in the file manager 
+    - In progress 2026-12-14 (PR 40): Files > View > Set as Home Folder, and View > Home Folder to go back. Checked in QEMU.
 - [ ] Trashcan to show on the desktop icon when items are in it and allow the user to right click and empty from the icon. 
+    - In progress 2026-12-14 (PR 40): the Trash icon shows paper in the bin when the Trash isn't empty; right-click > Empty Trash (Files asks first). Checked in QEMU.
 - [ ] Look into support the USB port for storage if it doesn't already work so it the user can more easily move files to and from the laptop.
 - [ ] A backup and restore tool for the users OS settings and files. Can backup to a mounted USB or to a configured software store server that is online.
 - [ ] Programs installed from the store can provide their own desktop and menu icon.

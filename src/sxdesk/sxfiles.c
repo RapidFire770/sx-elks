@@ -19,11 +19,15 @@
  * jumps to the next name starting with it. (The ELKS keyboard driver has
  * no F-keys or PgUp/PgDn; those are in the menus too.)
  *
- * View > Two Panes is saved in /etc/sxfiles.panes.
+ * View > Two Panes is saved in /etc/sxfiles.panes. View > Set as Home
+ * Folder makes the folder shown the one Files opens in (kept in
+ * /etc/sxfiles.home); View > Home Folder goes back to it.
  *
  * Copy and Move work on files and whole folders. Delete asks first.
  *
  *   sxfiles [folder]
+ *   sxfiles Trash          the Trash (the desktop's Trash icon)
+ *   sxfiles EmptyTrash     the Trash, asking to empty it (its right-click menu)
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +53,7 @@
 #define C_NAVY		GR_RGB(0, 0, 128)
 
 #define PANES_FILE	"/etc/sxfiles.panes"	/* "on": two panes at start */
+#define HOME_FILE	"/etc/sxfiles.home"	/* the folder Files opens in */
 
 /* layout */
 #define WIN_W0		520
@@ -124,6 +129,7 @@ static int rep_pane = -1, rep_by, rep_count;
 static int scr_cols, scr_rows;		/* screen size */
 
 static char status_msg[64];
+static char home[PATHLEN];		/* HOME_FILE, "" if not set */
 
 /* ---------- drawing helpers ---------- */
 
@@ -1607,7 +1613,7 @@ enum {
 	C_OPEN, C_OPENEDIT, C_CUT, C_COPY, C_PASTE, C_DELETE, C_RENAME,
 	C_PROPS, C_MKDIR, C_NEWFILE, C_REFRESH, C_TERM, C_COPYOTHER, C_MOVEOTHER,
 	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_INSTALL, C_CLOSE,
-	C_TRASH, C_RESTORE, C_PURGE, C_EMPTY, C_SEP
+	C_TRASH, C_RESTORE, C_PURGE, C_EMPTY, C_HOME, C_SETHOME, C_SEP
 };
 
 /* the path of the selected entry; -1 if none (or "..") */
@@ -1632,6 +1638,40 @@ static void save_panes(void)
 		write(fd, two ? "on\n" : "off\n", two ? 3 : 4);
 		close(fd);
 	}
+}
+
+/* the home folder from HOME_FILE, if it is still a folder */
+static void load_home(void)
+{
+	struct stat st;
+	int fd = open(HOME_FILE, O_RDONLY), n = 0;
+
+	if (fd >= 0) {
+		n = read(fd, home, PATHLEN - 1);
+		close(fd);
+	}
+	home[n > 0 ? n : 0] = '\0';
+	home[strcspn(home, "\r\n")] = '\0';
+	if (home[0] != '/' || stat(home, &st) < 0 || !S_ISDIR(st.st_mode))
+		home[0] = '\0';
+}
+
+static void set_home(const char *path)
+{
+	int fd;
+
+	if (path[0] != '/')		/* the Trash */
+		return;
+	fd = open(HOME_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || write(fd, path, strlen(path)) < 0 || write(fd, "\n", 1) < 0) {
+		strcpy(status_msg, "Can't save the home folder");
+	} else {
+		strcpy(home, path);
+		snprintf(status_msg, sizeof(status_msg), "Files now opens in %s", path);
+	}
+	if (fd >= 0)
+		close(fd);
+	draw_status();
 }
 
 static void toggle_two(void)
@@ -1705,6 +1745,13 @@ static void command(int c)
 		break;
 	case C_TRASH:
 		go(act, TRASH_VIEW);
+		break;
+	case C_HOME:
+		load_home();
+		go(act, home[0] ? home : "/");
+		break;
+	case C_SETHOME:
+		set_home(pp->path);
 		break;
 	case C_RESTORE:
 		if (in_trash(act))
@@ -1960,6 +2007,8 @@ static const struct mitem view_menu[] = {
 	{ "Two Panes",      NULL,     C_TWO },
 	{ "Refresh",        "F5",     C_REFRESH },
 	{ "Go To Folder...", "Ctrl+L", C_GOTO },
+	{ "Home Folder",    NULL,     C_HOME },
+	{ "Set as Home Folder", NULL, C_SETHOME },
 	{ "Trash",          NULL,     C_TRASH },
 	{ NULL,             NULL,     C_SEP },
 	{ "Open Terminal Here", NULL, C_TERM },
@@ -2047,7 +2096,7 @@ static int item_on(const struct mitem *it)
 		return have || (in_trash(act) && panes[act].n > 0);
 	case C_EMPTY:
 		return in_trash(act) && panes[act].n > 0;
-	case C_MKDIR: case C_NEWFILE: case C_TERM:
+	case C_MKDIR: case C_NEWFILE: case C_TERM: case C_SETHOME:
 		return !in_trash(act);
 	case C_CLOSETAB:
 		return ntabs > 1;
@@ -2479,12 +2528,19 @@ int main(int argc, char **argv)
 	GR_EVENT ev;
 	GR_SCREEN_INFO si;
 	char start[PATHLEN], word[8];
-	int fd, n;
+	int fd, n, empty = 0;
 
+	load_home();
 	if (argc > 1 && argv[1][0] == '/')
 		strncpy(start, argv[1], PATHLEN - 1);
 	else if (argc > 1 && !strcmp(argv[1], TRASH_VIEW))
 		strcpy(start, TRASH_VIEW);	/* the desktop's Trash icon */
+	else if (argc > 1 && !strcmp(argv[1], "EmptyTrash")) {
+		strcpy(start, TRASH_VIEW);	/* its Empty Trash: ask first */
+		empty = 1;
+	}
+	else if (home[0])
+		strcpy(start, home);
 	else if (!getcwd(start, PATHLEN) || !start[0])
 		strcpy(start, "/");
 	start[PATHLEN - 1] = '\0';
@@ -2534,6 +2590,8 @@ int main(int argc, char **argv)
 	GrMapWindow(win);
 	GrSetFocus(win);
 	set_title();
+	if (empty)
+		command(C_EMPTY);
 
 	for (;;) {
 		if (rep_pane >= 0)	/* a scroll arrow held: wait, then repeat */

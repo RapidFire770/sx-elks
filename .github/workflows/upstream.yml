@@ -1,0 +1,72 @@
+name: upstream
+
+# Once a week: has upstream ELKS or Microwindows moved on, and do our
+# patches still apply? The report goes on the run's summary page and in one
+# open issue labelled "upstream" (made or updated by this job, closed when
+# we are up to date). The run fails, so GitHub sends its usual failed-run
+# email, when a patch no longer applies to upstream master.
+# Taking the new commits is still done by hand: tools/upstream-check.sh
+# --bump, build both images, test in QEMU, pull request.
+
+on:
+  schedule:
+    - cron: '0 12 * * 1'    # Mondays 12:00 UTC (7 AM in Toronto)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: check upstream
+        id: check
+        run: |
+          set +e
+          tools/upstream-check.sh > report.md
+          status=$?
+          set -e
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          if grep -q 'new commits on master' report.md; then
+            echo "new=1" >> "$GITHUB_OUTPUT"
+          fi
+          [ $status -le 1 ]
+
+      - name: issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW: ${{ steps.check.outputs.new }}
+          STATUS: ${{ steps.check.outputs.status }}
+        run: |
+          gh label create upstream --color 0e8a16 \
+            --description "New upstream ELKS or Microwindows commits" 2>/dev/null || true
+          num=$(gh issue list --label upstream --state open --json number --jq '.[0].number // empty')
+          if [ -z "$NEW" ] && [ "$STATUS" = 0 ]; then
+            # up to date: nothing to do
+            [ -n "$num" ] && gh issue close "$num" --comment "Up to date with upstream again."
+            exit 0
+          fi
+          {
+            echo "Weekly check of upstream ELKS and Microwindows against \`versions.env\`."
+            echo "To take the new commits: \`tools/upstream-check.sh --bump\`, build both"
+            echo "images, check them in QEMU, open a pull request."
+            echo
+            cat report.md
+          } > body.md
+          if [ -n "$num" ]; then
+            gh issue edit "$num" --body-file body.md
+          else
+            gh issue create --label upstream --body-file body.md \
+              --title "Upstream ELKS / Nano-X has new commits"
+          fi
+
+      - name: fail if a patch no longer applies
+        if: steps.check.outputs.status == '1'
+        run: |
+          echo "A patch no longer applies to upstream master; see the summary."
+          exit 1

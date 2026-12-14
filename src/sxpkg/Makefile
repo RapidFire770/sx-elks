@@ -3,9 +3,11 @@
 BASEDIR = $(ELKS)/elkscmd
 include $(BASEDIR)/Makefile-rules
 
-CFLAGS += -DELKS=1
+CFLAGS += -DELKS=1 -I../sxdesk
 
 all: sxpkg
+
+sxpkg.o: sxpkg.c ../sxdesk/sxcpu.h
 
 sxpkg: sxpkg.o
 	$(LD) $(LDFLAGS) -maout-heap=4096 -maout-stack=3072 -o $@ $^ $(LDLIBS)

@@ -535,7 +535,7 @@ static void load(void)
 	int i;
 
 	find_walls();
-	strcpy(word, "earth");
+	strcpy(word, WALL_DEFAULT);
 	load_word(WALL_FILE, word, sizeof(word));
 	cur.wall = 0;
 	for (i = 0; i < nwalls; i++)

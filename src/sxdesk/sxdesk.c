@@ -49,6 +49,7 @@
 
 #include "icons.h"
 #include "sxconf.h"
+#include "sxcpu.h"
 
 #ifndef BINDIR
 #define BINDIR		"/bin/"		/* where the programs are */
@@ -88,7 +89,7 @@
 enum { A_SEP, A_SUB, A_RUN, A_IMAGE, A_HELP, A_SHUTDOWN, A_RUNBOX,
 	A_SETTINGS, A_CALENDAR, A_REFRESH, A_OPEN_ICON, A_TASK_RESTORE,
 	A_TASK_MIN, A_TASK_CLOSE, A_APP, A_APP_TERM, A_TRASH, A_ADD_ICON,
-	A_REMOVE_ICON, A_LINE_UP, A_NONE };
+	A_REMOVE_ICON, A_LINE_UP, A_EMPTY_TRASH, A_NONE };
 
 struct mitem {
 	const char *label;
@@ -134,6 +135,13 @@ static const struct mitem desk_menu[] = {
 
 static const struct mitem icon_menu[] = {
 	{ "Open",           NULL,          A_OPEN_ICON, 0, NULL },
+	{ NULL,             NULL,          A_SEP,       0, NULL },
+	{ "Remove from Desktop", NULL,     A_REMOVE_ICON, 0, NULL },
+};
+
+static const struct mitem trash_menu[] = {
+	{ "Open",           NULL,          A_OPEN_ICON, 0, NULL },
+	{ "Empty Trash",    NULL,          A_EMPTY_TRASH, 0, NULL },
 	{ NULL,             NULL,          A_SEP,       0, NULL },
 	{ "Remove from Desktop", NULL,     A_REMOVE_ICON, 0, NULL },
 };
@@ -541,7 +549,7 @@ static int in_rect(int x, int y, int rx, int ry, int rw, int rh)
 /* ---------- settings ---------- */
 
 /* the files are described in sxconf.h; the Settings program writes them */
-static char wall_name[12] = "earth";
+static char wall_name[12] = WALL_DEFAULT;
 static int desk_color = -1;		/* 0-15, or -1: the wallpaper's own */
 static GR_COLOR hl_col = C_NAVY;	/* selected menu item, from the theme */
 static volatile int reload_wanted;	/* SIGUSR1 from the Settings program */
@@ -551,7 +559,7 @@ static void load_settings(void)
 	char word[12];
 	int t;
 
-	strcpy(wall_name, "earth");
+	strcpy(wall_name, WALL_DEFAULT);
 	load_word(WALL_FILE, wall_name, sizeof(wall_name));
 	strcpy(word, "auto");
 	load_word(COLOR_FILE, word, sizeof(word));
@@ -719,38 +727,6 @@ static void draw_wallpaper(int ex, int ey, int ew, int eh)
 }
 
 /* ---------- taskbar ---------- */
-
-/*
- * 1 when the kernel runs in protected mode (the PM image), where programs
- * are also loaded into extended memory (XMS). The real-mode kernel uses XMS
- * only for its disk cache and /tmp, so there programs get main memory only.
- */
-static int running_pm(void)
-{
-#ifdef ELKS
-	unsigned int flags, msw;
-
-	/* FLAGS bits 12-15 stay set on an 8086/8088/V20: no SMSW there */
-	__asm__ __volatile__ (
-		"pushf\n\t"
-		"pushf\n\t"
-		"pop %%ax\n\t"
-		"and $0x0fff, %%ax\n\t"
-		"push %%ax\n\t"
-		"popf\n\t"
-		"pushf\n\t"
-		"pop %%ax\n\t"
-		"popf"
-		: "=a" (flags) : : "cc");
-	if ((flags & 0xF000) == 0xF000)
-		return 0;
-	__asm__ __volatile__ (".byte 0x0f, 0x01, 0xe0"	/* smsw %ax */
-		: "=a" (msw));
-	return msw & 1;
-#else
-	return 0;
-#endif
-}
 
 static void update_memory(void)
 {
@@ -1184,14 +1160,59 @@ static void icon_cell(int i, int *x, int *y)
 	*y = 4 + icons[i].row * CELL_H;
 }
 
+/*
+ * The Trash icon shows whether anything is in the Trash: Files keeps it in
+ * /trash on the root disk and /data/trash on the data partition. Checked
+ * every few seconds (check_trash), as Files doesn't tell the desktop.
+ */
+static const char *const trash_dirs[2] = { "/trash", "/data/trash" };
+static int trash_full;
+
+static int trash_has_items(void)
+{
+	DIR *d;
+	struct dirent *e;
+	int k, found = 0;
+
+	for (k = 0; k < 2 && !found; k++) {
+		d = opendir(trash_dirs[k]);
+		if (!d)
+			continue;
+		while ((e = readdir(d)) != NULL)
+			if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) {
+				found = 1;
+				break;
+			}
+		closedir(d);
+	}
+	return found;
+}
+
+static void clear_cell(int col, int row);
+
+static void check_trash(void)
+{
+	int i, full = trash_has_items();
+
+	if (full == trash_full)
+		return;
+	trash_full = full;
+	for (i = 0; i < nicons; i++)
+		if (icons[i].d.act == A_TRASH)
+			clear_cell(icons[i].col, icons[i].row);	/* repainted */
+}
+
 static void draw_desk_icon(int i)
 {
 	int x, y, tw, tx;
 	const char *s = icons[i].d.label;
+	const char *art = icons[i].d.icon;
 
+	if (icons[i].d.act == A_TRASH && trash_full)
+		art = ic_trashfull32;
 	icon_cell(i, &x, &y);
 	fill(desk, desk_col, x, y + ICON_TOP + 34, CELL_W, 16);
-	draw_art(desk, x + (CELL_W - 32) / 2, y + ICON_TOP, 32, icons[i].d.icon);
+	draw_art(desk, x + (CELL_W - 32) / 2, y + ICON_TOP, 32, art);
 	tw = text_width(s);
 	tx = x + (CELL_W - tw) / 2;
 	if (i == desk_sel) {
@@ -1686,6 +1707,9 @@ static void do_action(char act, const char *arg)
 		break;
 	case A_TRASH:			/* Files, showing the Trash */
 		run("sxfiles", "Trash");
+		break;
+	case A_EMPTY_TRASH:		/* Files asks, then empties it */
+		run("sxfiles", "EmptyTrash");
 		break;
 	case A_IMAGE:
 		open_image_viewer();
@@ -2630,7 +2654,9 @@ static void desk_button(GR_EVENT_BUTTON *e)
 		menu_col = (e->x - 4) / CELL_W;
 		menu_row = (e->y - 4) / CELL_H;
 		build_add_menu();
-		if (i >= 0)
+		if (i >= 0 && icons[i].d.act == A_TRASH)
+			open_menu(0, trash_menu, NITEMS(trash_menu), e->x, e->y);
+		else if (i >= 0)
 			open_menu(0, icon_menu, NITEMS(icon_menu), e->x, e->y);
 		else
 			open_menu(0, desk_menu, NITEMS(desk_menu), e->x, e->y);
@@ -2836,7 +2862,7 @@ int main(int argc, char **argv)
 {
 	GR_SCREEN_INFO si;
 	GR_EVENT ev;
-	time_t next_mem = 0;
+	time_t next_mem = 0, next_trash = 0;
 
 	signal(SIGCHLD, reaper);
 	signal(SIGTERM, sigterm);
@@ -2864,6 +2890,7 @@ int main(int argc, char **argv)
 	load_settings();
 	load_apps();
 	load_icons();
+	trash_full = trash_has_items();
 	open_wallpaper();
 
 	gc = GrNewGC();
@@ -2910,6 +2937,10 @@ int main(int argc, char **argv)
 		hover_run();
 
 		now = time(NULL);
+		if (now >= next_trash) {
+			check_trash();
+			next_trash = now + 3;
+		}
 		if (now >= next_mem) {
 			update_memory();
 			next_mem = now + 10;

@@ -23,6 +23,7 @@
 
 #define LOOK_FILE	"/etc/nxterm.look"
 #define WALL_FILE	"/etc/sxdesk.wall"
+#define WALL_DEFAULT	"logo"		/* without WALL_FILE: the quickest to draw */
 #define COLOR_FILE	"/etc/sxdesk.color"
 #define THEME_FILE	"/etc/sxdesk.theme"
 #define NETTIME_FILE	"/etc/sxdesk.nettime"
