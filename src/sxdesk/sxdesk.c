@@ -48,6 +48,7 @@
 #endif
 
 #include "icons.h"
+#include "sxcat.h"
 #include "sxconf.h"
 #include "sxcpu.h"
 
@@ -99,20 +100,26 @@ struct mitem {
 	const char *arg;	/* program, or Settings page */
 };
 
-static const struct mitem programs_menu[] = {
-	{ "Files",        ic_files16,    A_RUN,   0, "sxfiles" },
-	{ "Store",        ic_store16,    A_RUN,   0, "sxstore" },
-	{ "Backup",       ic_backup16,   A_RUN,   0, "sxbackup" },
-	{ "Terminal",     ic_terminal16, A_RUN,   0, "nxterm" },
-	{ "Text Editor",  ic_editor16,   A_RUN,   0, "nxedit" },
-	{ "Calculator",   ic_calc16,     A_RUN,   0, "nxcalc" },
-	{ "Clock",        ic_clock16,    A_RUN,   0, "nxclock" },
-	{ "Image Viewer", ic_image16,    A_IMAGE, 0, NULL },
-	{ "World Map",    ic_world16,    A_RUN,   0, "nxworld" },
-	{ "Fractal",      ic_fract16,    A_RUN,   0, "sxfract" },
-	{ NULL,           NULL,          A_SEP,   0, NULL },
-	{ "Minesweeper",  ic_mine16,     A_RUN,   0, "nxmine" },
-	{ "Tetris",       ic_tetris16,   A_RUN,   0, "nxtetris" },
+/*
+ * The built-in programs and their Start menu category (sxcat.h). Programs
+ * installed from the Store come after them in their own category.
+ */
+static const struct {
+	char cat;
+	struct mitem it;
+} builtin[] = {
+	{ CAT_ACCESSORIES, { "Calculator",   ic_calc16,     A_RUN,   0, "nxcalc" } },
+	{ CAT_ACCESSORIES, { "Clock",        ic_clock16,    A_RUN,   0, "nxclock" } },
+	{ CAT_ACCESSORIES, { "Text Editor",  ic_editor16,   A_RUN,   0, "nxedit" } },
+	{ CAT_ACCESSORIES, { "World Map",    ic_world16,    A_RUN,   0, "nxworld" } },
+	{ CAT_GAMES,       { "Minesweeper",  ic_mine16,     A_RUN,   0, "nxmine" } },
+	{ CAT_GAMES,       { "Tetris",       ic_tetris16,   A_RUN,   0, "nxtetris" } },
+	{ CAT_GRAPHICS,    { "Fractal",      ic_fract16,    A_RUN,   0, "sxfract" } },
+	{ CAT_GRAPHICS,    { "Image Viewer", ic_image16,    A_IMAGE, 0, NULL } },
+	{ CAT_SYSTEM,      { "Files",        ic_files16,    A_RUN,   0, "sxfiles" } },
+	{ CAT_SYSTEM,      { "Terminal",     ic_terminal16, A_RUN,   0, "nxterm" } },
+	{ CAT_SYSTEM,      { "Store",        ic_store16,    A_RUN,   0, "sxstore" } },
+	{ CAT_SYSTEM,      { "Backup",       ic_backup16,   A_RUN,   0, "sxbackup" } },
 };
 
 /* each opens the Settings program (sxset) at one of its pages */
@@ -160,8 +167,12 @@ static const struct mitem clock_menu[] = {
 	{ "Adjust Date/Time",  ic_settings16, A_SETTINGS, 0, "datetime" },
 };
 
-static const struct mitem start_menu[] = {
-	{ "Programs",      ic_programs16, A_SUB,      0, NULL },
+/*
+ * The Start menu: a submenu for each category that has programs (made by
+ * load_apps), then these.
+ */
+static const struct mitem start_tail[] = {
+	{ NULL,            NULL,          A_SEP,      0, NULL },
 	{ "Settings",      ic_settings16, A_SUB,      1, NULL },
 	{ "Help",          ic_help16,     A_HELP,     0, NULL },
 	{ "Run...",        ic_run16,      A_RUNBOX,   0, NULL },
@@ -173,20 +184,38 @@ static const struct mitem start_menu[] = {
 
 /*
  * Programs installed on the data partition by sxpkg: /data/apps/<id>.app
- * files (name=, run=, term= lines). They are added to the end of the
- * Programs menu, read at start and again on SIGUSR1 (sxpkg sends it).
+ * files (name=, run=, term=, category= lines). Each goes in its category's
+ * submenu after the built-in ones, read at start and again on SIGUSR1
+ * (sxpkg sends it). A package can bring its own icons as
+ * /data/lib/<id>/icon32.txt and icon16.txt: the same letters as icons.h,
+ * one per pixel (see gen_icons.py). Without icon16.txt the small icon is
+ * made from the big one.
  */
 #define APPS_DIR	"/data/apps"
 #define APPS_BIN	"/data/bin/"
+#define APPS_LIB	"/data/lib/"
 #define MAXAPPS		12
-#define NPROGS		NITEMS(programs_menu)
+#define NBUILTIN	NITEMS(builtin)
+static int napps;
 
 struct app {
+	char id[9];
 	char name[24];
 	char run[40];
+	char cat;
+	char term;
+	char tried32;		/* looked for icon32.txt already */
+	char *icon16;		/* malloc'ed art, or NULL */
+	char *icon32;
 };
 static struct app apps[MAXAPPS];
-static struct mitem progs[NPROGS + 1 + MAXAPPS];
+
+/* every category's programs, one after the other; separators between */
+static struct mitem progs[NBUILTIN + NCAT + MAXAPPS];
+
+#define SUB_CAT		3		/* submenu number of the first category */
+static struct mitem start_menu[NCAT + NITEMS(start_tail)];
+static int nstart;
 
 /* desktop right-click > Add Icon: the programs that have no icon yet */
 #define NKNOWN		13
@@ -195,8 +224,8 @@ static struct mitem add_menu[NKNOWN + MAXAPPS];
 static struct {
 	const struct mitem *items;
 	int n;
-} submenus[] = {
-	{ programs_menu, NPROGS },
+} submenus[SUB_CAT + NCAT] = {
+	{ NULL, 0 },
 	{ settings_menu, NITEMS(settings_menu) },
 	{ add_menu, 0 },
 };
@@ -249,7 +278,7 @@ static const char help_text[] =
 	"desktop to add one, an icon to remove it.\n"
 	"Files shows your folders; right-click a\n"
 	"file for Copy, Delete, Rename and more.\n"
-	"Start > Programs lists every program.\n"
+	"The Start menu lists programs by kind.\n"
 	"Start > Settings changes the wallpaper,\n"
 	"colours, Terminal look, mouse and time.\n"
 	"Click the clock for a calendar.\n"
@@ -922,6 +951,10 @@ static int scan_tasks(void)
 			if (!strncmp(nt[k].title, title_icons[t].title,
 			    strlen(title_icons[t].title)))
 				nt[k].icon = title_icons[t].icon;
+		for (t = 0; t < napps; t++)	/* a Store program's own icon */
+			if (apps[t].icon16 && !apps[t].term &&
+			    !strncmp(nt[k].title, apps[t].name, strlen(apps[t].name)))
+				nt[k].icon = apps[t].icon16;
 		k++;
 	}
 	if (changed) {
@@ -1308,6 +1341,8 @@ static void sort_icons(void)
 		}
 }
 
+static const char *app_icon32(struct app *a);
+
 /* a program by its name: a built-in one, or one installed on /data */
 static int find_program(const char *name, struct dicon *d)
 {
@@ -1318,13 +1353,14 @@ static int find_program(const char *name, struct dicon *d)
 			*d = known_icons[i];
 			return 1;
 		}
-	for (i = NPROGS + 1; i < submenus[0].n; i++)
-		if (!strcmp(progs[i].label, name)) {
-			d->label = progs[i].label;
-			d->icon = ic_app32;
-			d->icon16 = progs[i].icon;
-			d->act = progs[i].act;
-			d->arg = progs[i].arg;
+	for (i = 0; i < napps; i++)
+		if (!strcmp(apps[i].name, name)) {
+			d->label = apps[i].name;
+			d->icon = app_icon32(&apps[i]);
+			d->icon16 = apps[i].icon16 ? apps[i].icon16 :
+				apps[i].term ? ic_terminal16 : ic_app16;
+			d->act = apps[i].term ? A_APP_TERM : A_APP;
+			d->arg = apps[i].run;
 			return 1;
 		}
 	return 0;
@@ -1426,17 +1462,19 @@ static void build_add_menu(void)
 	struct dicon d;
 	int i;
 
-	for (i = 0; i < NKNOWN + submenus[0].n; i++) {
-		const char *name;
+	for (i = 0; i < NKNOWN + napps; i++) {
+		if (i >= NKNOWN) {	/* installed: no big icon needed yet */
+			struct app *a = &apps[i - NKNOWN];
 
-		if (i < NKNOWN)
-			name = known_icons[i].label;
-		else if (i - NKNOWN > NPROGS)
-			name = progs[i - NKNOWN].label;
+			if (has_icon(a->name))
+				continue;
+			d.label = a->name;
+			d.icon16 = a->icon16 ? a->icon16 :
+				a->term ? ic_terminal16 : ic_app16;
+		} else if (has_icon(known_icons[i].label))
+			continue;
 		else
-			continue;
-		if (has_icon(name) || !find_program(name, &d))
-			continue;
+			d = known_icons[i];
 		it->label = d.label;
 		it->icon = d.icon16;
 		it->act = A_ADD_ICON;
@@ -1638,23 +1676,104 @@ static void app_value(const char *text, const char *key, char *out, int max)
 	}
 }
 
-/* the Programs menu: the built-in ones, then what is installed on /data */
+/*
+ * A package's icon file: size x size art letters (anything else, such as
+ * line ends, is skipped). NULL if it is missing, short or out of memory.
+ */
+static char *load_art(const char *id, int size)
+{
+	char path[40], buf[128];
+	int fd, n, i, got = 0, need = size * size;
+	char *art;
+
+	snprintf(path, sizeof(path), APPS_LIB "%s/icon%d.txt", id, size);
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return NULL;
+	art = malloc(need);
+	if (!art) {
+		close(fd);
+		return NULL;
+	}
+	while (got < need && (n = read(fd, buf, sizeof(buf))) > 0)
+		for (i = 0; i < n && got < need; i++)
+			if (buf[i] == '.' || lut[buf[i] & 0x7f] >= 0)
+				art[got++] = buf[i];
+	close(fd);
+	if (got < need) {
+		free(art);
+		return NULL;
+	}
+	return art;
+}
+
+/* the big icon, read the first time it is wanted (most never are) */
+static const char *app_icon32(struct app *a)
+{
+	if (!a->tried32) {
+		a->tried32 = 1;
+		a->icon32 = load_art(a->id, 32);
+	}
+	return a->icon32 ? a->icon32 : a->term ? ic_terminal32 : ic_app32;
+}
+
+/* the small icon: icon16.txt, or every other pixel of icon32.txt */
+static void load_icon16(struct app *a)
+{
+	const char *big;
+	int x, y, k;
+
+	a->icon16 = load_art(a->id, 16);
+	if (a->icon16)
+		return;
+	big = app_icon32(a);
+	if (!a->icon32)
+		return;
+	a->icon16 = malloc(16 * 16);
+	if (a->icon16) {
+		/* each small pixel takes a solid one of its 2x2 block, if any */
+		for (y = 0; y < 16; y++)
+			for (x = 0; x < 16; x++) {
+				const char *p = big + y * 64 + x * 2;
+				char c = p[0];
+
+				for (k = 1; c == '.' && k < 4; k++)
+					c = p[(k >> 1) * 32 + (k & 1)];
+				a->icon16[y * 16 + x] = c;
+			}
+	}
+	/* the big one is read again if it goes on the desktop */
+	free(a->icon32);
+	a->icon32 = NULL;
+	a->tried32 = 0;
+}
+
+/*
+ * The Start menu and its category submenus: the built-in programs, then
+ * what is installed on /data.
+ */
 static void load_apps(void)
 {
 	static char text[512];
-	char path[40], term[4];
+	char path[40], val[16];
 	struct mitem *it;
 	DIR *d;
 	struct dirent *de;
-	int n, fd, i, k, napps = 0;
+	int n, fd, i, k, c, first;
 
-	memcpy(progs, programs_menu, sizeof(programs_menu));
-	submenus[0].items = progs;
-	submenus[0].n = NPROGS;
+	for (i = 0; i < napps; i++) {	/* again after an install */
+		for (k = 0; k < ntasks; k++)
+			if (tasks[k].icon == apps[i].icon16)
+				tasks[k].icon = ic_app16;
+		free(apps[i].icon16);
+		free(apps[i].icon32);
+	}
+	memset(apps, 0, sizeof(apps));
+	napps = 0;
 	d = opendir(APPS_DIR);
-	if (!d)
-		return;
-	while ((de = readdir(d)) != NULL && napps < MAXAPPS) {
+	while (d && (de = readdir(d)) != NULL && napps < MAXAPPS) {
+		struct app *a = &apps[napps];
+
 		n = strlen(de->d_name);
 		if (n < 5 || n > 12 || strcmp(de->d_name + n - 4, ".app"))
 			continue;
@@ -1665,36 +1784,70 @@ static void load_apps(void)
 		n = read(fd, text, sizeof(text) - 1);
 		close(fd);
 		text[n > 0 ? n : 0] = '\0';
-		it = &progs[NPROGS + 1 + napps];
-		app_value(text, "name", apps[napps].name, sizeof(apps[0].name));
-		app_value(text, "run", apps[napps].run, sizeof(apps[0].run));
-		app_value(text, "term", term, sizeof(term));
-		if (!apps[napps].run[0])
+		app_value(text, "run", a->run, sizeof(a->run));
+		if (!a->run[0])
 			continue;
-		if (!apps[napps].name[0])
-			strcpy(apps[napps].name, apps[napps].run);
-		it->label = apps[napps].name;
-		it->icon = term[0] == 'y' ? ic_terminal16 : ic_app16;
-		it->act = term[0] == 'y' ? A_APP_TERM : A_APP;
-		it->sub = 0;
-		it->arg = apps[napps].run;
+		app_value(text, "name", a->name, sizeof(a->name));
+		if (!a->name[0])
+			strcpy(a->name, a->run);
+		app_value(text, "term", val, sizeof(val));
+		a->term = val[0] == 'y';
+		app_value(text, "category", val, sizeof(val));
+		a->cat = cat_find(val);
+		n = strlen(de->d_name) - 4;
+		memcpy(a->id, de->d_name, n);
+		a->id[n] = '\0';
+		load_icon16(a);
 		napps++;
 	}
-	closedir(d);
-	if (!napps)
-		return;
+	if (d)
+		closedir(d);
 	/* sorted by name */
-	it = &progs[NPROGS + 1];
 	for (i = 1; i < napps; i++)
-		for (k = i; k > 0 && strcmp(it[k - 1].label, it[k].label) > 0; k--) {
-			struct mitem t = it[k - 1];
+		for (k = i; k > 0 && strcmp(apps[k - 1].name, apps[k].name) > 0; k--) {
+			struct app t = apps[k - 1];
 
-			it[k - 1] = it[k];
-			it[k] = t;
+			apps[k - 1] = apps[k];
+			apps[k] = t;
 		}
-	memset(&progs[NPROGS], 0, sizeof(progs[0]));
-	progs[NPROGS].act = A_SEP;
-	submenus[0].n = NPROGS + 1 + napps;
+
+	it = progs;
+	nstart = 0;
+	for (c = 0; c < NCAT; c++) {
+		submenus[SUB_CAT + c].items = it;
+		first = 1;
+		for (i = 0; i < NBUILTIN; i++)
+			if (builtin[i].cat == c)
+				*it++ = builtin[i].it;
+		for (i = 0; i < napps; i++) {
+			if (apps[i].cat != c)
+				continue;
+			if (first && it != submenus[SUB_CAT + c].items) {
+				memset(it, 0, sizeof(*it));
+				it->act = A_SEP;	/* then the installed ones */
+				it++;
+			}
+			first = 0;
+			it->label = apps[i].name;
+			it->icon = apps[i].icon16 ? apps[i].icon16 :
+				apps[i].term ? ic_terminal16 : ic_app16;
+			it->act = apps[i].term ? A_APP_TERM : A_APP;
+			it->sub = 0;
+			it->arg = apps[i].run;
+			it++;
+		}
+		submenus[SUB_CAT + c].n = it - submenus[SUB_CAT + c].items;
+		if (!submenus[SUB_CAT + c].n)
+			continue;
+		start_menu[nstart].label = cat_label[c];
+		start_menu[nstart].icon = ic_programs16;
+		start_menu[nstart].act = A_SUB;
+		start_menu[nstart].sub = SUB_CAT + c;
+		start_menu[nstart].arg = NULL;
+		nstart++;
+	}
+	memcpy(start_menu + nstart, start_tail, sizeof(start_tail));
+	nstart += NITEMS(start_tail);
 }
 
 static void open_dialog(void);
@@ -2701,7 +2854,7 @@ static void desk_key(GR_KEY key)
 			do_action(icons[desk_sel].d.act, icons[desk_sel].d.arg);
 		break;
 	case ' ':			/* Space opens the Start menu */
-		open_menu(0, start_menu, NITEMS(start_menu), 0, 0);
+		open_menu(0, start_menu, nstart, 0, 0);
 		break;
 	}
 }
@@ -2716,7 +2869,7 @@ static void start_key(void)
 	if (dlg || rdlg)
 		return;
 	raise_bar();
-	open_menu(0, start_menu, NITEMS(start_menu), 0, 0);
+	open_menu(0, start_menu, nstart, 0, 0);
 	menu_step(&menus[0], 1);	/* highlight the first item */
 }
 
@@ -2749,7 +2902,7 @@ static void bar_button(GR_EVENT_BUTTON *e)
 		if (menus[0].wid)
 			close_menu(0);
 		else
-			open_menu(0, start_menu, NITEMS(start_menu), 0, 0);
+			open_menu(0, start_menu, nstart, 0, 0);
 	} else {
 		close_menu(0);
 		task_click(e->x);

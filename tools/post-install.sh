@@ -41,9 +41,10 @@ grep -q '^export PATH=/bin:/usr/bin:/data/bin$' "$root/etc/profile"
 # sxpkg install /root/pong.tar): the text-mode Pong game as "pong"
 if [ -f "$root/bin/ttypong" ]; then
     pkg=$(mktemp -d)
-    mkdir "$pkg/bin"
+    mkdir "$pkg/bin" "$pkg/lib"
     cp "$root/bin/ttypong" "$pkg/bin/pong"
-    printf 'id=pong\nname=Pong\nversion=1.0\nrun=pong\nterm=yes\nabout=Sample package: ttypong, the text-mode Pong game\n' > "$pkg/app.txt"
+    cp "$top/tools/pkg-icons/pong32.txt" "$pkg/lib/icon32.txt"
+    printf 'id=pong\nname=Pong\nversion=1.1\nrun=pong\nterm=yes\ncategory=games\nabout=Sample package: ttypong, the text-mode Pong game\n' > "$pkg/app.txt"
     "$top/tools/mkpkg.sh" "$pkg" "$root/root/pong.tar"
     rm -rf "$pkg"
 fi
@@ -51,25 +52,30 @@ fi
 # sample packages for the software store (tools/store-server.py serves
 # them): build.sh sets SX_STORE_OUT, and CI publishes the folder as
 # sx-elks-store.tar.gz. Text-mode programs from the image, so the Store has
-# something to install.
-storepkg() {    # storepkg PROGRAM ID NAME ABOUT
+# something to install. Each has its Start menu category and, where
+# tools/pkg-icons has one, its own icon.
+storepkg() {    # storepkg PROGRAM ID NAME CATEGORY ABOUT
     [ -f "$root/bin/$1" ] || return 0
     pkg=$(mktemp -d)
     mkdir "$pkg/bin"
     cp "$root/bin/$1" "$pkg/bin/$2"
-    printf 'id=%s\nname=%s\nversion=1.0\nrun=%s\nterm=yes\nabout=%s\n' \
-        "$2" "$3" "$2" "$4" > "$pkg/app.txt"
+    if [ -f "$top/tools/pkg-icons/${2}32.txt" ]; then
+        mkdir "$pkg/lib"
+        cp "$top/tools/pkg-icons/${2}32.txt" "$pkg/lib/icon32.txt"
+    fi
+    printf 'id=%s\nname=%s\nversion=1.1\nrun=%s\nterm=yes\ncategory=%s\nabout=%s\n' \
+        "$2" "$3" "$2" "$4" "$5" > "$pkg/app.txt"
     "$top/tools/mkpkg.sh" "$pkg" "$SX_STORE_OUT/$2.tar"
     rm -rf "$pkg"
 }
 if [ -n "${SX_STORE_OUT:-}" ]; then
     mkdir -p "$SX_STORE_OUT"
-    storepkg ttypong pong "Pong" "The text-mode Pong game"
-    storepkg sl sl "Steam Locomotive" "A train runs across the screen"
-    storepkg matrix matrix "Matrix" "Green letters falling down the screen"
-    storepkg invaders invaders "Invaders" "Shoot the invaders before they land"
-    storepkg ttyclock ttyclock "Big Clock" "A big digital clock for the Terminal"
-    storepkg tetris tetris "Text Tetris" "Tetris in a Terminal"
+    storepkg ttypong pong "Pong" games "The text-mode Pong game"
+    storepkg sl sl "Steam Locomotive" games "A train runs across the screen"
+    storepkg matrix matrix "Matrix" accessories "Green letters falling down the screen"
+    storepkg invaders invaders "Invaders" games "Shoot the invaders before they land"
+    storepkg ttyclock ttyclock "Big Clock" accessories "A big digital clock for the Terminal"
+    storepkg tetris tetris "Text Tetris" games "Tetris in a Terminal"
 fi
 
 # System Update (sxpkg's system=yes package): the kernel, the desktop

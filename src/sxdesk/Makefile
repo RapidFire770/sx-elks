@@ -31,7 +31,7 @@ sxfract.o: sxfract.c
 sxbackup.o: sxbackup.c sxnet.h sxpaint.h
 
 sxdesk: sxdesk.o $(MWSRC)/lib/libnano-X.a
-	$(LD) $(LDFLAGS) -o $@ sxdesk.o $(LDLIBS)
+	$(LD) $(LDFLAGS) -maout-heap=12288 -o $@ sxdesk.o $(LDLIBS)
 
 sxset: sxset.o $(MWSRC)/lib/libnano-X.a
 	$(LD) $(LDFLAGS) -o $@ sxset.o $(LDLIBS)

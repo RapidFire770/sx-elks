@@ -2,10 +2,11 @@
  * sxstore - Store: install programs from a store server on the network.
  *
  * The server is tools/store-server.py on a PC on the LAN. It serves
- * index.txt (one line per package: id|version|name|KB|file|about) and the
- * package files. The Store lists the packages with what is installed, and
- * Install / Update / Remove run sxpkg, which puts programs on the data
- * partition (/data) and in Start > Programs.
+ * index.txt (one line per package: id|version|name|KB|file|about|category)
+ * and the package files. The Store lists the packages by category
+ * (sxcat.h), with a heading row for each, and what is installed; Install /
+ * Update / Remove run sxpkg, which puts programs on the data partition
+ * (/data) and in the Start menu under the same category.
  *
  * The server's address (host:port) is kept in /etc/sxstore.conf; Server...
  * changes it.
@@ -34,6 +35,7 @@
 #endif
 #include "nano-X.h"
 #include "fileicons.h"
+#include "sxcat.h"
 
 #ifndef BINDIR
 #define BINDIR		"/bin/"
@@ -79,10 +81,12 @@ struct pkg {
 	char about[64];
 	char inst[12];		/* installed version, "" if not */
 	unsigned char installed;
+	char cat;
+	char hdr;		/* a category heading row, not a package */
 	int kb;
 };
 
-static struct pkg pkgs[MAXPKG];
+static struct pkg pkgs[MAXPKG + NCAT];	/* packages and headings */
 static int npkgs, sel, top;
 static char server[48];
 static char status[80];
@@ -343,11 +347,24 @@ static char *field(char *s, char *out, int max)
 
 static void draw_all(void);
 
+/* list order: category, then the System Update, then name */
+static int pkg_cmp(const struct pkg *a, const struct pkg *b)
+{
+	int as = !strcmp(a->id, "system"), bs = !strcmp(b->id, "system");
+
+	if (a->cat != b->cat)
+		return a->cat - b->cat;
+	if (as != bs)
+		return bs - as;
+	return strcmp(a->name, b->name);
+}
+
 static void load_list(void)
 {
 	static char idx[4096];
-	char kb[8], *p, *e;
+	char kb[8], cat[16], *p, *e;
 	long n;
+	int count = 0, i, k, c;
 
 	npkgs = 0;
 	if (!server[0]) {
@@ -371,16 +388,40 @@ static void load_list(void)
 			p = field(p, k->name, sizeof(k->name));
 			p = field(p, kb, sizeof(kb));
 			p = field(p, k->file, sizeof(k->file));
-			field(p, k->about, sizeof(k->about));
+			p = field(p, k->about, sizeof(k->about));
+			field(p, cat, sizeof(cat));
+			k->cat = !strcmp(k->id, "system") ? CAT_SYSTEM : cat_find(cat);
 			k->kb = atoi(kb);
 			if (!k->id[0] || !k->file[0])
 				continue;
 			installed_version(k);
 			npkgs++;
 		}
-		if (npkgs)
+		count = npkgs;
+		/* by category, then by name; the System Update first */
+		for (i = 1; i < npkgs; i++)
+			for (k = i; k > 0 && pkg_cmp(&pkgs[k - 1], &pkgs[k]) > 0; k--) {
+				struct pkg t = pkgs[k - 1];
+
+				pkgs[k - 1] = pkgs[k];
+				pkgs[k] = t;
+			}
+		/* a heading before each category's first package */
+		for (i = 0, c = -1; i < npkgs; i++) {
+			if (pkgs[i].cat == c)
+				continue;
+			c = pkgs[i].cat;
+			memmove(&pkgs[i + 1], &pkgs[i], (npkgs - i) * sizeof(pkgs[0]));
+			memset(&pkgs[i], 0, sizeof(pkgs[0]));
+			pkgs[i].hdr = 1;
+			pkgs[i].cat = c;
+			strcpy(pkgs[i].name, cat_label[c]);
+			npkgs++;
+			i++;
+		}
+		if (count)
 			snprintf(status, sizeof(status), "%d program%s in the store at %s",
-			         npkgs, npkgs == 1 ? "" : "s", server);
+			         count, count == 1 ? "" : "s", server);
 		else
 			snprintf(status, sizeof(status), "The store at %s has no programs yet", server);
 	}
@@ -388,6 +429,8 @@ static void load_list(void)
 		sel = npkgs - 1;
 	if (sel < 0)
 		sel = 0;
+	if (sel < npkgs && pkgs[sel].hdr)	/* never on a heading */
+		sel++;
 	top = 0;
 	draw_all();
 }
@@ -461,7 +504,7 @@ static void install_pkg(int sure)
 	struct stat st, rs;
 	int fd, r;
 
-	if (sel < 0 || sel >= npkgs)
+	if (sel < 0 || sel >= npkgs || pkgs[sel].hdr)
 		return;
 	p = &pkgs[sel];
 	if (p->installed && !has_update(p))
@@ -511,7 +554,7 @@ static void remove_pkg(void)
 	char msg[80];
 	int r;
 
-	if (sel < 0 || sel >= npkgs || !pkgs[sel].installed ||
+	if (sel < 0 || sel >= npkgs || pkgs[sel].hdr || !pkgs[sel].installed ||
 	    !strcmp(pkgs[sel].id, "system"))
 		return;
 	p = &pkgs[sel];
@@ -559,6 +602,12 @@ static void draw_row(int i)
 	if (i >= npkgs)
 		return;
 	p = &pkgs[i];
+	if (p->hdr) {			/* a category heading */
+		text(win, C_NAVY, 8, y + (ROW_H - font_h) / 2, p->name);
+		fill(win, C_DKGRAY, 8 + text_width(p->name) + 6, y + ROW_H / 2,
+		     WIN_W - 22 - text_width(p->name), 1);
+		return;
+	}
 	fg = i == sel ? C_WHITE : C_BLACK;
 	draw_art(6, y + 1, p->installed ? ic_exe16 : ic_doc16);
 	text(win, fg, 28, y + (ROW_H - font_h) / 2, p->name);
@@ -576,7 +625,7 @@ static void draw_row(int i)
 
 static void draw_bottom(void)
 {
-	struct pkg *p = sel < npkgs ? &pkgs[sel] : NULL;
+	struct pkg *p = sel < npkgs && !pkgs[sel].hdr ? &pkgs[sel] : NULL;
 	char buf[80];
 
 	fill(win, C_FACE, 0, ABOUT_Y, WIN_W, STAT_Y - ABOUT_Y);
@@ -643,15 +692,25 @@ static void draw_all(void)
 
 static void select_row(int i)
 {
-	int old = sel, oldtop = top;
+	int old = sel, oldtop = top, dir = i < sel ? -1 : 1;
 
 	if (i >= npkgs)
 		i = npkgs - 1;
 	if (i < 0)
 		i = 0;
+	/* step over a heading; the first row is always one */
+	if (i < npkgs && pkgs[i].hdr) {
+		i += dir;
+		if (i < 0 || i >= npkgs || pkgs[i].hdr)
+			i -= 2 * dir;
+		if (i < 0 || i >= npkgs || pkgs[i].hdr)
+			return;
+	}
 	sel = i;
 	if (sel < top)
 		top = sel;
+	if (sel == top && top > 0 && pkgs[top - 1].hdr)
+		top--;			/* show its heading too */
 	if (sel >= top + ROWS)
 		top = sel - ROWS + 1;
 	if (top != oldtop)
@@ -834,7 +893,7 @@ static void click(GR_EVENT_BUTTON *e)
 		remove_pkg();
 	else if (y >= LIST_Y + 2 + HEAD_H && y < LIST_Y + 2 + HEAD_H + ROWS * ROW_H) {
 		row = top + (y - LIST_Y - 2 - HEAD_H) / ROW_H;
-		if (row >= npkgs)
+		if (row >= npkgs || pkgs[row].hdr)
 			return;
 		if (row == last_row && e->time - last_time < 500) {
 			last_row = -1;

@@ -116,10 +116,13 @@ hardware facts, pitfalls and the project's rules.
   and a 12-hour clock. Click the clock for a calendar; right-click it for
   Adjust Date/Time. Click a window's button to bring it to the front;
   click it again to minimize it; click it once more to restore it.
-- Start menu: Programs (every Nano-X program on the card), Settings
-  (opens the Settings program at a page), Help, Run..., and Shut
-  Down... with Shut down, Restart, or Close the desktop. Arrow keys, Enter
-  and Esc work in it.
+- Start menu: a submenu for each kind of program that has programs in it
+  (Accessories, Development, Games, Graphics, Internet, Office, Sound,
+  System, Other), then Settings (opens the Settings program at a page),
+  Help, Run..., and Shut Down... with Shut down, Restart, or Close the
+  desktop. Programs installed from the Store go in their own category,
+  after a line below the built-in ones. Arrow keys, Enter and Esc work in
+  it.
 - Run...: type a program name. Names starting with `nx` (graphical
   programs) start directly; anything else (`ls -l`, `vi notes.txt`) opens a
   Terminal and runs it there.
@@ -144,7 +147,7 @@ hardware facts, pitfalls and the project's rules.
   OK saves and closes, Apply saves, Cancel closes. sxset tells the desktop
   to read the files again with SIGUSR1 (sxdesk puts its process id in
   `SXDESK_PID`).
-- Files (`sxfiles [folder]`, desktop icon or Start > Programs): a file
+- Files (`sxfiles [folder]`, desktop icon or Start > System): a file
   manager with File, Edit and View menus, an Up button, the folder's path
   (click it, or Ctrl+L, to type a folder), tabs (the "+" tab or Ctrl+T),
   and a list with icons, names and sizes. Double-click opens: a folder in
@@ -235,7 +238,7 @@ desktop, `nxdsktop`, is still on the card.
   keeps each program's coprocessor state and swaps it in when that
   program next uses the coprocessor, so several can use it at once. At
   boot `dmesg` shows "Math coprocessor found, shared between programs".
-- Fractal (`sxfract`, Start > Programs): draws the Mandelbrot set and
+- Fractal (`sxfract`, Start > Graphics): draws the Mandelbrot set and
   shows how long it took. The 387 and Software buttons draw it again
   with the coprocessor or with the compiler's software floating point,
   to compare them. Click to zoom in, right-click to zoom out; a click
@@ -264,21 +267,33 @@ file):
   `/data/lib/<id>/`. Installing a newer package of the same program
   updates it.
 - `sxpkg remove ID` and `sxpkg list`.
-- What is installed is in `/data/apps/<id>.app`. Start > Programs lists it
-  under a line at the bottom (text programs open in a Terminal); sxpkg tells
-  the desktop to read the list again.
+- What is installed is in `/data/apps/<id>.app`. The Start menu lists it
+  in its category (text programs open in a Terminal); sxpkg tells the
+  desktop to read the list again.
 - `/root/pong.tar` is a sample package (the text-mode Pong game) to try it.
 - Packages are made with `tools/mkpkg.sh DIR OUT.tar`. DIR holds `app.txt`
   (`id=pong`, `name=Pong`, `run=pong`, `term=yes`, `version=1.0`,
-  `about=...`), `bin/` and maybe `lib/`. Every name must be 8.3 and lower
-  case, because FAT on ELKS only makes short names.
+  `category=games`, `about=...`), `bin/` and maybe `lib/`. Every name must
+  be 8.3 and lower case, because FAT on ELKS only makes short names.
+- `category=` is one of `accessories`, `development`, `games`, `graphics`,
+  `internet`, `office`, `sound`, `system`; anything else, or none, puts the
+  program under Other.
+- A package can bring its own icons: `lib/icon32.txt` for the desktop and
+  `lib/icon16.txt` for menus and the taskbar. Each is a picture made of
+  letters, one per pixel, 32 (or 16) lines of 32 (or 16): `.` is
+  transparent, and `k b g t r m o l d B G C R M y w` are the 16 colours
+  (black, navy, green, teal, maroon, purple, brown, light gray, dark gray,
+  blue, lime, cyan, red, magenta, yellow, white). Without `icon16.txt` the
+  small icon is made from the big one. `tools/pkg-icons/` has the sample
+  packages' icons, drawn by `src/sxdesk/gen_icons.py`.
 
 ### Software store
 
-The Store (desktop icon, or Start > Programs > Store) installs, updates and
+The Store (desktop icon, or Start > System > Store) installs, updates and
 removes programs from a folder of packages on another computer on your
-network. It lists each program with its version and size and says which ones
-are installed or have an update; Install / Update / Remove use `sxpkg`.
+network. It lists the programs by category, each with its version and size,
+and says which ones are installed or have an update; Install / Update /
+Remove use `sxpkg`.
 
 On the PC (needs Python 3):
 
@@ -314,13 +329,13 @@ On the laptop, open the Store, press Server... and type the PC's address
   or package folders (with `app.txt`, `bin/`, `lib/`), which the server
   packs when the list is asked for. Raise `version=` to offer an update.
 - The list is `http://PC:8386/index.txt`, one line per package:
-  `id|version|name|KB|file|about`.
+  `id|version|name|KB|file|about|category`.
 - A package can't replace a program in `/data/bin` that another package
   installed.
 
 ### Backup
 
-Backup (desktop icon, or Start > Programs > Backup) copies your settings and
+Backup (desktop icon, or Start > System > Backup) copies your settings and
 files to the PC that runs the store server, and puts them back. It uses the
 same server address as the Store.
 
