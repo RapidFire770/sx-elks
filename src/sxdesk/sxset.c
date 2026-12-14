@@ -36,6 +36,7 @@
 #include "nano-X.h"
 #include "sxconf.h"
 #include "sxpaint.h"
+#include "sxopl.h"
 
 #ifndef BINDIR
 #define BINDIR		"/bin/"
@@ -71,6 +72,7 @@
 #define SW_Y		176
 #define SW_PITCH	20
 #define AUTO_Y		222		/* "wallpaper's colour" check box */
+#define SND_Y		240		/* "play sounds" check box */
 
 /* Colors page */
 #define TH_Y		160		/* scheme radio buttons */
@@ -142,6 +144,7 @@ static int nwalls;
 struct choice {
 	int wall, color, theme, look, mouse;
 	int zone, dst, net;
+	int sound;		/* desktop sounds (sxopl.h) */
 };
 static struct choice cur, saved;
 
@@ -555,6 +558,7 @@ static void load(void)
 	strcpy(word, "on");
 	load_word(NETTIME_FILE, word, sizeof(word));
 	cur.net = strcmp(word, "off") != 0;
+	cur.sound = snd_on();
 	saved = cur;
 }
 
@@ -619,6 +623,11 @@ static void apply(void)
 	}
 	if (cur.net != saved.net)
 		save_word(NETTIME_FILE, cur.net ? "on" : "off");
+	if (cur.sound != saved.sound) {
+		save_word(SOUND_FILE, cur.sound ? "on" : "off");
+		if (cur.sound)
+			snd_play("ding");	/* so the user hears it works */
+	}
 	if (cur.zone != saved.zone || cur.dst != saved.dst) {
 		char tz[16];
 		zone_tz(&cur, tz, sizeof(tz));
@@ -815,6 +824,12 @@ static void draw_swatches(void)
 	text(C_BLACK, SW_X + 19, AUTO_Y, "Wallpaper's own colour");
 }
 
+static void draw_sound_box(void)
+{
+	checkbox(SW_X, SND_Y, cur.sound);
+	text(C_BLACK, SW_X + 19, SND_Y, "Play desktop sounds");
+}
+
 static void draw_desktop_page(void)
 {
 	draw_monitor();
@@ -822,6 +837,7 @@ static void draw_desktop_page(void)
 	draw_wall_list();
 	text(C_BLACK, SW_X - 2, SW_Y - 16, "Background colour:");
 	draw_swatches();
+	draw_sound_box();
 }
 
 /* ---------- Colors page ---------- */
@@ -1707,6 +1723,8 @@ static void choice_changed(const struct choice *old)
 			draw_wall_list();
 		if (old->color != cur.color)
 			draw_swatches();
+		if (old->sound != cur.sound)
+			draw_sound_box();
 		if (desk_color_of(old) != desk_color_of(&cur) || old->wall != cur.wall)
 			draw_screen_picture();
 		break;
@@ -1745,6 +1763,8 @@ static void page_click(int x, int y)
 				cur.color = i;
 		if (in_rect(x, y, SW_X, AUTO_Y - 2, 180, 17))
 			cur.color = cur.color < 0 ? desk_color_num(&cur) : -1;
+		if (in_rect(x, y, SW_X, SND_Y - 2, 180, 17))
+			cur.sound = !cur.sound;
 		break;
 	case P_COLORS:
 		for (i = 0; i < NTHEMES; i++) {

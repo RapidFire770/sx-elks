@@ -92,7 +92,7 @@ echo "$sysver" > "$root/etc/sxsys.ver"
 if [ -n "${SX_STORE_OUT:-}" ]; then
     pkg=$(mktemp -d)
     mkdir -p "$pkg/sys/bin" "$pkg/sys/lib/sxdesk"
-    for f in sxdesk sxfiles sxstore sxset sxfract sxbackup sxpkg nettime usbinfo nano-x nxterm nxedit \
+    for f in sxdesk sxfiles sxstore sxset sxfract sxbackup sxpkg nettime usbinfo sxsound nano-x nxterm nxedit \
              nxcalc nxclock nxjpeg nxworld nxmine nxtetris nxselect nxmsg \
              setmouse netsetup ktcp; do
         [ -f "$root/bin/$f" ] && cp -p "$root/bin/$f" "$pkg/sys/bin/"

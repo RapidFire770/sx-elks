@@ -112,6 +112,7 @@ static GR_WINDOW_ID win, menu, dlg;
 static GR_GC_ID gc, gcb;
 #include "sxfield.h"
 #include "sxpaint.h"
+#include "sxopl.h"
 static int font_h = 13;
 
 /* the file clipboard: a path, and whether it was cut */
@@ -1128,6 +1129,11 @@ static void dlg_open(int kind, int what, const char *title)
 	               GR_EVENT_MASK_BUTTON_UP);
 	GrMapWindow(dlg);
 	GrRaiseWindow(dlg);
+	GrFlush();
+	if (kind == D_ASK)		/* Delete? */
+		snd_play("question");
+	else if (kind == D_MSG)		/* something went wrong */
+		snd_play("error");
 }
 
 static void dlg_close(void)

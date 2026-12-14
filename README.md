@@ -128,7 +128,8 @@ hardware facts, pitfalls and the project's rules.
   Terminal and runs it there.
 - Settings (`sxset`, Start > Settings, or `sxset desktop|colors|terminal|mouse`):
   - Desktop: wallpaper and desktop colour, with a small picture of the
-    screen (`/etc/sxdesk.wall`, `/etc/sxdesk.color`).
+    screen (`/etc/sxdesk.wall`, `/etc/sxdesk.color`), and whether the
+    desktop plays sounds (`/etc/sxdesk.sound`, on unless it says `off`).
   - Colors: colour scheme for title bars and highlights, with a preview
     (`/etc/sxdesk.theme`). The new `GrSetSysColor` request
     (`patches/microwindows/0011-set-sys-color.patch`) changes the colours
@@ -248,6 +249,14 @@ desktop, `nxdsktop`, is still on the card.
   and MAC address, plus the `ne0=` line for `/bootopts`. Warns if the IRQ
   clashes with the touchpad (3) or the PS/2 mouse (12).
 - `netsetup`: network on/off at boot, and chip detection (see below).
+- Desktop sounds: the FM sound chip (AdLib compatible, port 0x388) plays a
+  short tune when the desktop starts, a note when Shut Down or Files' Delete
+  asks a question, a low note when Files shows an error, and a falling tune
+  when shutting down. The chip plays each note by itself, so nothing waits
+  for it. Without the chip the desktop is just quiet.
+- `sxsound`: looks for the FM chip, says whether it is an OPL2 or OPL3 and
+  plays a chord; `sxsound NAME` plays one of the desktop sounds (`sxsound
+  list` names them), even when they are turned off.
 - `usbinfo`: looks for the CH375B USB chip at port 0x260 (`usbinfo 0x250`
   tries another port, `usbinfo all` the ones other laptops use), prints its
   version, and with a USB stick plugged in, the stick's size and
