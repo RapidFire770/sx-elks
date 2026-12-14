@@ -37,6 +37,7 @@
 - [ ] Check into the audio support for the sound chip.
     - Making music player installable from the store app.
     - Possibility of some simple sound effects for the desktop that can make use of the laptops sound. Example: a sound for when an error message occurs or the confirmation for file deletion.
+    - In progress 2026-12-14 (PR 44): the desktop plays short sounds on the FM chip: a chime at start-up, a ding, a question sound for Shut Down and Files' Delete, an error sound, and a goodbye on Shut Down. Settings > Desktop > "Play desktop sounds" turns them off. `sxsound` tests the chip. Checked in QEMU on both images; needs a listen on the laptop. A music player for the Store is next.
 - [ ] Print server that runs on a local network PC like the Software Store. Detects connected printers on the PC and software on the Book386 can send a document and its print settings to the server and it will then print it.
 
 ### Software Store - New Software

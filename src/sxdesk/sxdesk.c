@@ -49,6 +49,7 @@
 
 #include "icons.h"
 #include "sxcat.h"
+#include "sxopl.h"
 #include "sxconf.h"
 #include "sxcpu.h"
 
@@ -2341,6 +2342,7 @@ static void open_dialog(void)
 		GrSetFocus(dlg);
 		return;
 	}
+	snd_play("question");
 	dlg_choice = 0;
 	dlg_pressed = -1;
 	dlg = GrNewWindowEx(GR_WM_PROPS_APPFRAME | GR_WM_PROPS_CAPTION |
@@ -2376,6 +2378,8 @@ static void dlg_yes(void)
 	int choice = dlg_choice;
 
 	close_dialog();
+	if (choice < 2)
+		snd_play("stop");
 	switch (choice) {
 	case 0:		/* the scripts close Nano-X, remove its socket, halt/reboot */
 		run_script("/bin/shutdown");
@@ -3069,6 +3073,8 @@ int main(int argc, char **argv)
 	GrLowerWindow(desk);
 	GrMapWindow(bar);
 	GrSetFocus(desk);
+	GrFlush();
+	snd_play("start");
 	/* Windows key / Ctrl+Esc: the kernel sends ESC [ W, Nano-X makes it LMETA */
 	GrGrabKey(bar, MWKEY_LMETA, GR_GRAB_HOTKEY_EXCLUSIVE);
 
