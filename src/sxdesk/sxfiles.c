@@ -114,6 +114,7 @@ static GR_GC_ID gc, gcb;
 #include "sxfield.h"
 #include "sxpaint.h"
 #include "sxopl.h"
+#include "sxusb.h"
 static int font_h = 13;
 
 /* the file clipboard: a path, and whether it was cut */
@@ -1628,7 +1629,8 @@ enum {
 	C_OPEN, C_OPENEDIT, C_CUT, C_COPY, C_PASTE, C_DELETE, C_RENAME,
 	C_PROPS, C_MKDIR, C_NEWFILE, C_REFRESH, C_TERM, C_COPYOTHER, C_MOVEOTHER,
 	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_INSTALL, C_CLOSE,
-	C_TRASH, C_RESTORE, C_PURGE, C_EMPTY, C_HOME, C_SETHOME, C_SEP
+	C_TRASH, C_RESTORE, C_PURGE, C_EMPTY, C_HOME, C_SETHOME, C_USB, C_EJECT,
+	C_SEP
 };
 
 /* the path of the selected entry; -1 if none (or "..") */
@@ -1702,10 +1704,39 @@ static void toggle_two(void)
 	save_panes();
 }
 
+/* before an eject: no pane or tab may stay on the stick */
+static int on_usb(const char *path)
+{
+	int n = strlen(USB_DIR);
+
+	return !strncmp(path, USB_DIR, n) && (path[n] == '/' || !path[n]);
+}
+
+static void leave_usb(void)
+{
+	const char *to;
+	int i, k;
+
+	load_home();			/* go to the home folder, else / */
+	to = home[0] && !on_usb(home) ? home : "/";
+	for (i = 0; i < ntabs; i++)
+		for (k = 0; k < 2; k++)
+			if (on_usb(tabs[i].path[k]))
+				strcpy(tabs[i].path[k], to);
+	for (k = 0; k < 2; k++)
+		if (on_usb(panes[k].path)) {
+			if (k == 0 || two)
+				go(k, to);
+			else
+				strcpy(panes[k].path, to);
+		}
+}
+
 static void command(int c)
 {
 	struct pane *pp = &panes[act];
 	char path[PATHLEN];
+	const char *msg;
 
 	switch (c) {
 	case C_INSTALL:
@@ -1767,6 +1798,21 @@ static void command(int c)
 		break;
 	case C_SETHOME:
 		set_home(pp->path);
+		break;
+	case C_USB:
+		busy("Looking for the USB stick...");
+		msg = usb_mount();
+		status_msg[0] = '\0';
+		draw_status();
+		if (msg)
+			message("USB Stick", msg);
+		else
+			go(act, USB_DIR);
+		break;
+	case C_EJECT:
+		leave_usb();
+		msg = usb_eject();
+		message("USB Stick", msg ? msg : "You can take the USB stick out now.");
 		break;
 	case C_RESTORE:
 		if (in_trash(act))
@@ -2025,6 +2071,8 @@ static const struct mitem view_menu[] = {
 	{ "Home Folder",    NULL,     C_HOME },
 	{ "Set as Home Folder", NULL, C_SETHOME },
 	{ "Trash",          NULL,     C_TRASH },
+	{ "USB Stick",      NULL,     C_USB },
+	{ "Eject USB Stick", NULL,    C_EJECT },
 	{ NULL,             NULL,     C_SEP },
 	{ "Open Terminal Here", NULL, C_TERM },
 };
@@ -2113,6 +2161,8 @@ static int item_on(const struct mitem *it)
 		return in_trash(act) && panes[act].n > 0;
 	case C_MKDIR: case C_NEWFILE: case C_TERM: case C_SETHOME:
 		return !in_trash(act);
+	case C_EJECT:
+		return usb_mounted();
 	case C_CLOSETAB:
 		return ntabs > 1;
 	case C_NEWTAB:
@@ -2544,6 +2594,7 @@ int main(int argc, char **argv)
 	GR_SCREEN_INFO si;
 	char start[PATHLEN], word[8];
 	int fd, n, empty = 0;
+	const char *usb_msg = NULL;
 
 	load_home();
 	if (argc > 1 && argv[1][0] == '/')
@@ -2561,6 +2612,8 @@ int main(int argc, char **argv)
 	start[PATHLEN - 1] = '\0';
 	if (strcmp(start, "/") && start[strlen(start) - 1] == '/')
 		start[strlen(start) - 1] = '\0';
+	if (on_usb(start) && (usb_msg = usb_mount()) != NULL)
+		strcpy(start, home[0] ? home : "/");
 
 	fd = open(PANES_FILE, O_RDONLY);
 	if (fd >= 0) {
@@ -2607,6 +2660,8 @@ int main(int argc, char **argv)
 	set_title();
 	if (empty)
 		command(C_EMPTY);
+	if (usb_msg)
+		message("USB Stick", usb_msg);
 
 	for (;;) {
 		if (rep_pane >= 0)	/* a scroll arrow held: wait, then repeat */

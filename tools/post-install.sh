@@ -32,6 +32,8 @@ fi
 
 # mount point for the FAT32 data partition (see /etc/mount.cfg)
 mkdir -p "$root/data"
+# and for a USB stick (Files mounts it there; see src/sxdesk/sxusb.h)
+mkdir -p "$root/usb"
 
 # programs installed on the data partition by sxpkg go in /data/bin
 sed -i 's|^export PATH=/bin:/usr/bin$|export PATH=/bin:/usr/bin:/data/bin|' "$root/etc/profile"

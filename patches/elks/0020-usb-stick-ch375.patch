@@ -1,0 +1,598 @@
+SX-ELKS: a driver for the Book386's CH375B USB chip, so a USB stick can be
+mounted (/dev/usba, /dev/usba1-4).
+
+The CH375B sits at port 0x260 (data 0x260, commands 0x261, bit 7 of 0x261
+is its INT# line, polled; no IRQ). It does USB mass storage itself: a
+sector is read or written in 64-byte pieces with DISK_READ / DISK_WRITE.
+ch375.c is a block driver for it (CONFIG_BLK_DEV_CH375, new USB_MAJOR 8,
+so MAX_BLKDEV goes to 9). The chip and stick are set up when a device is
+opened with nothing else open (so a stick can be swapped while unmounted),
+in the start-up order WCH's examples use and usbinfo showed works on the
+laptop. Partitions come from a GPT (most sticks), an MBR, or none (a
+"superfloppy"). Sector I/O is synchronous, like the ATA/CF driver; the
+chip code is in far text.
+
+Two traps, written down in ch375.c: kernel_ds is the real-mode paragraph,
+not the PM selector (copy from the kernel's buffer with the live DS), and
+ia16-elf-gcc dropped a lone 32-bit parameter of a far function, so the
+sector number goes in a static.
+
+The device nodes are made unconditionally, like the CF ones, because the
+hard disk image's Make.devices run gets no config.
+diff --git a/elks/arch/i86/drivers/block/Makefile b/elks/arch/i86/drivers/block/Makefile
+index ee166ed..2c48a7c 100644
+--- a/elks/arch/i86/drivers/block/Makefile
++++ b/elks/arch/i86/drivers/block/Makefile
+@@ -36,6 +36,7 @@ include $(BASEDIR)/Makefile-rules
+ OBJS  = init.o ll_rw_blk.o genhd.o hdinfo.o
+ OBJS += bioshd.o bios.o             # CONFIG_BLK_DEV_BFD / CONFIG_BLK_DEV_BHD
+ OBJS += ata.o ata-cf.o              # CONFIG_BLK_DEV_ATA_CF
++OBJS += ch375.o                     # CONFIG_BLK_DEV_CH375
+ OBJS += rd.o                        # CONFIG_BLK_DEV_RAM
+ OBJS += idequery.o                  # CONFIG_IDE_PROBE
+ OBJS += romflash.o                  # CONFIG_ROMFS_FS
+diff --git a/elks/arch/i86/drivers/block/blk.h b/elks/arch/i86/drivers/block/blk.h
+index 2b62430..ae68d4f 100644
+--- a/elks/arch/i86/drivers/block/blk.h
++++ b/elks/arch/i86/drivers/block/blk.h
+@@ -108,6 +108,13 @@ static void floppy_off(int nr);
+ #define DEVICE_NR(device) (MINOR(device) >> 3)
+ #define DEVICE_OFF(device)
+ 
++#elif (MAJOR_NR == USB_MAJOR)
++
++#define DEVICE_NAME "usb"
++#define DEVICE_REQUEST do_ch375_request
++#define DEVICE_NR(device) (MINOR(device) >> 3)
++#define DEVICE_OFF(device)
++
+ #endif
+ 
+ #define CURRENT         (blk_dev[MAJOR_NR].current_request)
+diff --git a/elks/arch/i86/drivers/block/ch375.c b/elks/arch/i86/drivers/block/ch375.c
+new file mode 100644
+index 0000000..ff0bde0
+--- /dev/null
++++ b/elks/arch/i86/drivers/block/ch375.c
+@@ -0,0 +1,461 @@
++/*
++ * SX-ELKS: USB stick driver for the CH375B USB host chip.
++ *
++ * The Book386 has a CH375B at port 0x260: data at 0x260, commands at
++ * 0x261, bit 7 of 0x261 is the chip's INT# line (low = it has news; read
++ * it with GET_STATUS). The chip speaks USB mass storage by itself, so a
++ * sector is read with DISK_READ and comes in 64-byte pieces. There is no
++ * IRQ: everything is polled, like the DOS driver (XTUSB.SYS @260).
++ *
++ * /dev/usba is the whole stick, /dev/usba1.. its partitions, from a GPT
++ * (what most sticks have now) or an MBR. A stick formatted with no
++ * partition table at all is used as /dev/usba. The chip and the stick are
++ * only touched when a device is opened (mount), and set up again each time
++ * nothing is open, so a stick can be swapped while it is not mounted.
++ *
++ * open() errors: ENODEV no chip, ENODATA no stick in (ELKS has no
++ * ENOMEDIUM), ENXIO no such partition, EIO the stick doesn't answer
++ * properly.
++ *
++ * Start-up order from WCH's examples, as tested with usbinfo on the
++ * laptop: host mode, wait for CONNECT, reset the bus (mode 7 then 6),
++ * wait, DISK_INIT (a few tries), DISK_SIZE.
++ */
++#include <linuxmt/config.h>
++#include <linuxmt/kernel.h>
++#include <linuxmt/errno.h>
++#include <linuxmt/genhd.h>
++#include <linuxmt/init.h>
++#include <linuxmt/ioctl.h>
++#include <linuxmt/memory.h>
++#include <linuxmt/string.h>
++#include <linuxmt/debug.h>
++#include <arch/io.h>
++#include <arch/segment.h>
++#include <arch/irq.h>
++
++#define MAJOR_NR        USB_MAJOR
++#include "blk.h"
++
++#define USBPROC         FARPROC
++
++#define CH_PORT         0x260
++#define NUM_MINOR       8       /* usba, usba1..usba7 */
++
++/* commands */
++#define CMD_GET_IC_VER  0x01
++#define CMD_CHECK_EXIST 0x06
++#define CMD_SET_USB_MODE 0x15
++#define CMD_GET_STATUS  0x22
++#define CMD_RD_USB_DATA 0x28
++#define CMD_WR_USB_DATA7 0x2b
++#define CMD_DISK_INIT   0x51
++#define CMD_DISK_SIZE   0x53
++#define CMD_DISK_READ   0x54
++#define CMD_DISK_RD_GO  0x55
++#define CMD_DISK_WRITE  0x56
++#define CMD_DISK_WR_GO  0x57
++
++/* answers */
++#define CMD_RET_SUCCESS 0x51
++#define USB_INT_SUCCESS 0x14
++#define USB_INT_CONNECT 0x15
++#define USB_INT_DISCONNECT 0x16
++#define USB_INT_DISK_READ 0x1d
++#define USB_INT_DISK_WRITE 0x1e
++
++static struct hd_struct part[NUM_MINOR];
++static sector_t nsect;          /* sectors on the stick, 0 = not set up */
++static int access_count;
++static unsigned char secbuf[512];
++/*
++ * The sector for ch_read/ch_write. Not a parameter: ia16-elf-gcc dropped a
++ * lone 32-bit parameter of these far functions (it sent garbage LBAs).
++ */
++static sector_t io_lba;
++
++/* about 1 us: an ISA bus read */
++static void USBPROC wait_us(unsigned int n)
++{
++    while (n--)
++        inb(0x80);
++}
++
++static void USBPROC wait_ms(unsigned int n)
++{
++    jiff_t end = jiffies() + n / 10 + 1;
++
++    while (!time_after(jiffies(), end))
++        ;
++}
++
++static void USBPROC cmd(unsigned char c)
++{
++    outb(c, CH_PORT + 1);
++    wait_us(10);
++}
++
++static void USBPROC wr(unsigned char v)
++{
++    outb(v, CH_PORT);
++    wait_us(2);
++}
++
++static unsigned char USBPROC rd(void)
++{
++    unsigned char v = inb(CH_PORT);
++
++    wait_us(2);
++    return v;
++}
++
++/* wait for INT#, then its status; -1 after ms milliseconds */
++static int USBPROC wait_int(unsigned int ms)
++{
++    jiff_t end = jiffies() + ms / 10 + 1;
++
++    do {
++        if (!(inb(CH_PORT + 1) & 0x80)) {
++            cmd(CMD_GET_STATUS);
++            return rd();
++        }
++    } while (!time_after(jiffies(), end));
++    return -1;
++}
++
++/* throw away statuses left from before */
++static void USBPROC drain(void)
++{
++    int k;
++
++    for (k = 0; k < 8 && !(inb(CH_PORT + 1) & 0x80); k++) {
++        cmd(CMD_GET_STATUS);
++        rd();
++    }
++}
++
++static int USBPROC set_mode(int mode)
++{
++    cmd(CMD_SET_USB_MODE);
++    wr(mode);
++    wait_us(50);
++    return rd();
++}
++
++static unsigned long USBPROC get32(unsigned char *p, int big)
++{
++    if (big)
++        return ((unsigned long)p[0] << 24) | ((unsigned long)p[1] << 16) |
++               ((unsigned int)p[2] << 8) | p[3];
++    return ((unsigned long)p[3] << 24) | ((unsigned long)p[2] << 16) |
++           ((unsigned int)p[1] << 8) | p[0];
++}
++
++/* find the chip, start the stick, learn its size; 0 = ready */
++static int USBPROC ch_start(void)
++{
++    int st, tries, i, n;
++    unsigned char b[8];
++
++    nsect = 0;
++    cmd(CMD_CHECK_EXIST);
++    wr(0x5a);
++    if (rd() != 0xa5) {
++        printk("usb: no CH375 at %x\n", CH_PORT);
++        return -ENODEV;
++    }
++    drain();
++    if (set_mode(6) != CMD_RET_SUCCESS)
++        return -EIO;
++    st = wait_int(1000);
++    if (st == USB_INT_DISCONNECT)
++        return -ENODATA;        /* no stick in */
++    set_mode(7);                /* reset the USB bus */
++    wait_ms(20);
++    set_mode(6);
++    wait_int(1000);
++    wait_ms(300);
++    for (tries = 0; tries < 5; tries++) {
++        drain();
++        cmd(CMD_DISK_INIT);
++        st = wait_int(5000);
++        if (st == USB_INT_SUCCESS || st == USB_INT_DISCONNECT)
++            break;
++        wait_ms(300);
++    }
++    if (st != USB_INT_SUCCESS) {
++        if (st == USB_INT_DISCONNECT)
++            return -ENODATA;
++        printk("usb: stick didn't start (%x)\n", st);
++        return -EIO;
++    }
++    cmd(CMD_DISK_SIZE);
++    if (wait_int(3000) != USB_INT_SUCCESS)
++        return -EIO;
++    cmd(CMD_RD_USB_DATA);
++    n = rd();
++    for (i = 0; i < n; i++) {
++        unsigned char c = rd();
++
++        if (i < 8)
++            b[i] = c;
++    }
++    if (n < 8 || get32(b + 4, 1) != 512) {
++        printk("usb: sectors not 512 bytes\n");
++        return -EIO;
++    }
++    nsect = get32(b, 1) + 1;    /* the last LBA, plus one */
++    return 0;
++}
++
++/* send DISK_READ / DISK_WRITE for io_lba, one sector */
++static void USBPROC ch_rwcmd(unsigned char c)
++{
++    unsigned char *b = (unsigned char *)&io_lba;    /* little-endian */
++
++    cmd(c);
++    wr(b[0]);
++    wr(b[1]);
++    wr(b[2]);
++    wr(b[3]);
++    wr(1);
++}
++
++/* read sector io_lba into secbuf; 0 = ok */
++static int USBPROC ch_read(void)
++{
++    int st, n, i, got = 0;
++
++    ch_rwcmd(CMD_DISK_READ);
++    for (;;) {
++        st = wait_int(3000);
++        if (st == USB_INT_SUCCESS)
++            return got == 512 ? 0 : -EIO;
++        if (st != USB_INT_DISK_READ)
++            return -EIO;
++        cmd(CMD_RD_USB_DATA);
++        n = rd();
++        for (i = 0; i < n; i++) {
++            unsigned char c = rd();
++
++            if (got < 512)
++                secbuf[got++] = c;
++        }
++        cmd(CMD_DISK_RD_GO);
++    }
++}
++
++/* write secbuf to sector io_lba; 0 = ok */
++static int USBPROC ch_write(void)
++{
++    int st, i, put = 0;
++
++    ch_rwcmd(CMD_DISK_WRITE);
++    for (;;) {
++        st = wait_int(3000);
++        if (st == USB_INT_SUCCESS)
++            return put == 512 ? 0 : -EIO;
++        if (st != USB_INT_DISK_WRITE || put >= 512)
++            return -EIO;
++        cmd(CMD_WR_USB_DATA7);
++        wr(64);
++        for (i = 0; i < 64; i++)
++            wr(secbuf[put++]);
++        cmd(CMD_DISK_WR_GO);
++    }
++}
++
++static void USBPROC add_part(int minor, sector_t start, sector_t size)
++{
++    if (minor >= NUM_MINOR || !size || start >= nsect)
++        return;
++    if (start + size > nsect)
++        size = nsect - start;
++    part[minor].start_sect = start;
++    part[minor].nr_sects = size;
++    printk(" usba%d:(%lu,%lu)", minor, start, size);
++}
++
++/* the partitions: GPT, MBR, or none (the stick is one file system) */
++static void USBPROC ch_partitions(void)
++{
++    unsigned char *p;
++    sector_t lba;
++    unsigned long count, esize;
++    int i, minor;
++
++    for (i = 0; i < NUM_MINOR; i++) {
++        part[i].start_sect = NOPART;
++        part[i].nr_sects = 0;
++    }
++    part[0].start_sect = 0;
++    part[0].nr_sects = nsect;
++    printk("usb: %luK stick", nsect / 2);
++    io_lba = 0;
++    if (ch_read() || secbuf[510] != 0x55 || secbuf[511] != 0xaa)
++        goto done;
++    if (!memcmp(secbuf + 0x52, "FAT32", 5) || !memcmp(secbuf + 0x36, "FAT", 3))
++        goto done;              /* no partition table: a "superfloppy" */
++    p = secbuf + 0x1be;
++    if (p[4] == 0xee) {         /* protective MBR: the GPT is in LBA 1 */
++        io_lba = 1;
++        if (ch_read() || memcmp(secbuf, "EFI PART", 8))
++            goto done;
++        lba = get32(secbuf + 72, 0);
++        count = get32(secbuf + 80, 0);
++        esize = get32(secbuf + 84, 0);
++        if (esize < 128 || esize > 512 || (esize & (esize - 1)))
++            goto done;
++        printk(" gpt");
++        for (minor = 1; minor < NUM_MINOR && count; lba++) {
++            io_lba = lba;
++            if (ch_read())
++                break;
++            for (i = 0; i < 512 && count && minor < NUM_MINOR; i += esize, count--) {
++                unsigned char *e = secbuf + i;
++                int k, used = 0;
++
++                for (k = 0; k < 16; k++)
++                    used |= e[k];
++                if (!used)
++                    continue;
++                /* first and last LBA; sticks are under 2 TB */
++                add_part(minor++, get32(e + 32, 0),
++                    get32(e + 40, 0) - get32(e + 32, 0) + 1);
++            }
++        }
++        goto done;
++    }
++    for (i = 0; i < 4; i++, p += 16) {
++        if (p[0] != 0 && p[0] != 0x80)
++            break;              /* not a partition table */
++        if (p[4] && p[4] != 5 && p[4] != 0x0f && p[4] != 0x85)
++            add_part(i + 1, get32(p + 8, 0), get32(p + 12, 0));
++    }
++done:
++    printk("\n");
++}
++
++/*
++ * Fill one sector of a request, from (write) or into (read) its buffer,
++ * which may be in XMS. The chip is fed from secbuf in the kernel's data.
++ */
++static int USBPROC ch_rw(int write, sector_t lba, char *buf, ramdesc_t seg)
++{
++    int ret;
++    seg_t ds;
++
++    /* the kernel's data segment as the CPU has it: kernel_ds is the
++     * real-mode paragraph, not a protected-mode selector */
++    asm volatile ("mov %%ds,%0" : "=r" (ds));
++
++    io_lba = lba;
++    if (write) {
++        xms_fmemcpyw(secbuf, ds, buf, seg, 256);
++        return ch_write();
++    }
++    ret = ch_read();
++    if (!ret)
++        xms_fmemcpyw(buf, seg, secbuf, ds, 256);
++    return ret;
++}
++
++static int usb_open(struct inode *inode, struct file *filp)
++{
++    unsigned int minor = MINOR(inode->i_rdev);
++    int err;
++
++    if (minor >= NUM_MINOR)
++        return -ENXIO;
++    if (access_count == 0) {    /* (re)start the stick: it may be new */
++        err = ch_start();
++        if (err)
++            return err;
++        ch_partitions();
++    }
++    if (part[minor].start_sect == NOPART)
++        return -ENXIO;
++    access_count++;
++    inode->i_size = part[minor].nr_sects >= 0x00400000L ? 0x7fffffffL :
++        part[minor].nr_sects << 9;
++    return 0;
++}
++
++static void usb_release(struct inode *inode, struct file *filp)
++{
++    kdev_t dev = inode->i_rdev;
++
++    if (--access_count <= 0) {
++        access_count = 0;
++        fsync_dev(dev);
++        invalidate_inodes(dev);
++        invalidate_buffers(dev);
++    }
++}
++
++static int usb_ioctl(struct inode *inode, struct file *file, unsigned int cmd,
++    unsigned int arg)
++{
++    if (cmd == IOCTL_BLK_GET_SECTOR_SIZE)
++        return 512;
++    return -EINVAL;
++}
++
++static struct file_operations usb_fops = {
++    NULL,                       /* lseek */
++    block_read,                 /* read */
++    block_write,                /* write */
++    NULL,                       /* readdir */
++    NULL,                       /* select */
++    usb_ioctl,                  /* ioctl */
++    usb_open,                   /* open */
++    usb_release                 /* release */
++};
++
++void INITPROC ch375_init(void)
++{
++    int i;
++
++    for (i = 0; i < NUM_MINOR; i++)
++        part[i].start_sect = NOPART;
++    if (register_blkdev(MAJOR_NR, DEVICE_NAME, &usb_fops))
++        return;
++    blk_dev[MAJOR_NR].request_fn = DEVICE_REQUEST;
++}
++
++static void do_ch375_request(void)
++{
++    struct request *req;
++    unsigned int minor;
++    sector_t start;
++    char *buf;
++    int count;
++
++    for (;;) {
++        req = CURRENT;
++        if (!req)
++            return;
++        CHECK_REQUEST(req);
++        minor = MINOR(req->rq_dev);
++        start = req->rq_sector;
++        count = req->rq_nr_sectors;
++        buf = req->rq_buffer;
++        if (minor >= NUM_MINOR || part[minor].start_sect == NOPART || !nsect ||
++            start + count > part[minor].nr_sects) {
++            end_request(0);
++            continue;
++        }
++        start += part[minor].start_sect;
++        while (count > 0) {
++            if (ch_rw(req->rq_cmd == WRITE, start, buf, req->rq_seg)) {
++                end_request(0);
++                return;
++            }
++            buf += 512;
++            start++;
++            count--;
++        }
++        end_request(1);
++        return;                 /* synchronous I/O */
++    }
++}
+diff --git a/elks/arch/i86/drivers/block/config.in b/elks/arch/i86/drivers/block/config.in
+index ced0347..ba8910a 100644
+--- a/elks/arch/i86/drivers/block/config.in
++++ b/elks/arch/i86/drivers/block/config.in
+@@ -31,6 +31,7 @@ mainmenu_option next_comment
+ 	fi
+ 
+ 	bool 'ATA-CF drive support'	        CONFIG_BLK_DEV_ATA_CF	n
++	bool 'CH375 USB stick support'	        CONFIG_BLK_DEV_CH375	n
+ 
+ 	if [ "$CONFIG_ARCH_IBMPC" == "y" ]; then
+ 		bool 'XT MFM hard drive support' CONFIG_BLK_DEV_MFMHD n
+diff --git a/elks/arch/i86/drivers/block/ll_rw_blk.c b/elks/arch/i86/drivers/block/ll_rw_blk.c
+index 4e92b6c..5c0d897 100644
+--- a/elks/arch/i86/drivers/block/ll_rw_blk.c
++++ b/elks/arch/i86/drivers/block/ll_rw_blk.c
+@@ -388,6 +388,10 @@ void INITPROC blk_dev_init(void)
+     struct gendisk *atadisk = ata_cf_init();
+ #endif
+ 
++#ifdef CONFIG_BLK_DEV_CH375
++    ch375_init();       /* SX-ELKS: USB stick, set up when opened */
++#endif
++
+ #ifdef CONFIG_BLK_DEV_BHD
+     if (biosdisk) {
+         bios_disk_reset(bios_drive_map[0]); /* required for copy.sh/v86 with ATA CF */
+diff --git a/elks/include/linuxmt/init.h b/elks/include/linuxmt/init.h
+index 9dc7164..4b8697b 100644
+--- a/elks/include/linuxmt/init.h
++++ b/elks/include/linuxmt/init.h
+@@ -55,6 +55,7 @@ extern int INITPROC get_ide_data(int, struct drive_infot *);
+ extern struct gendisk * directhd_init(void);
+ extern void INITPROC floppy_init(void);
+ extern struct gendisk * INITPROC ata_cf_init(void);
++extern void INITPROC ch375_init(void);
+ extern struct gendisk * INITPROC mfmhd_init(void);
+ extern void INITPROC rd_init(void);
+ extern void INITPROC ssd_init(void);
+diff --git a/elks/include/linuxmt/major.h b/elks/include/linuxmt/major.h
+index 0614e00..9748b6e 100644
+--- a/elks/include/linuxmt/major.h
++++ b/elks/include/linuxmt/major.h
+@@ -8,7 +8,7 @@
+ /* limits */
+ 
+ #define MAX_CHRDEV 11
+-#define MAX_BLKDEV  8
++#define MAX_BLKDEV  9
+ 
+ /*
+  * assignments
+@@ -56,5 +56,6 @@
+ #define ATHD_MAJOR        5  /* direct ATA/CF driver and nonworking directhd.c */
+ #define ROMFLASH_MAJOR    6
+ #define MFMHD_MAJOR       7  /* direct XT MFM hard disk */
++#define USB_MAJOR         8  /* SX-ELKS: CH375 USB stick, ch375.c */
+ 
+ #endif
+diff --git a/image/Make.devices b/image/Make.devices
+index e1e125a..d6f540d 100755
+--- a/image/Make.devices
++++ b/image/Make.devices
+@@ -120,6 +120,16 @@ ifdef CONFIG_BLK_DEV_MFMHD
+ #	$(MKDEV) /dev/mfmb4 b 7 12
+ endif
+ 
++############################################
++# SX-ELKS: CH375 USB stick (ch375.c): the whole stick and its partitions.
++# Always made, like the CF nodes (the hard disk image is built without the
++# config); without the driver they answer "no such device".
++	$(MKDEV) /dev/usba  b 8 0
++	$(MKDEV) /dev/usba1 b 8 1
++	$(MKDEV) /dev/usba2 b 8 2
++	$(MKDEV) /dev/usba3 b 8 3
++	$(MKDEV) /dev/usba4 b 8 4
++
+ ##############################################################################
+ # Pseudo-TTY master devices. 
+ 
