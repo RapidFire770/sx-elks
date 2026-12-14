@@ -589,6 +589,33 @@ def trash16():
     return i
 
 
+def backup32():
+    """a floppy disk with a green arrow going up off it (Backup)"""
+    i = Icon(32)
+    i.fill('b', 4, 8, 27, 31)              # the disk
+    i.box('k', 4, 8, 27, 31)
+    i.fill('l', 9, 9, 22, 16)              # metal shutter
+    i.fill('b', 18, 10, 20, 15)
+    i.box('k', 9, 8, 22, 16)
+    i.fill('w', 8, 20, 23, 30)             # label
+    i.box('k', 8, 20, 23, 30)
+    for y in (23, 25, 27):
+        i.line('d', 10, y, 21, y)
+    i.poly('G', [(22, 0), (30, 8), (26, 8), (26, 14), (18, 14), (18, 8), (14, 8)], outline='k')
+    return i
+
+
+def backup16():
+    i = Icon(16)
+    i.fill('b', 1, 4, 13, 15)
+    i.box('k', 1, 4, 13, 15)
+    i.fill('l', 4, 4, 10, 7)
+    i.fill('w', 3, 10, 11, 15)
+    i.box('k', 3, 10, 11, 15)
+    i.poly('G', [(12, 0), (16, 4), (14, 4), (14, 7), (10, 7), (10, 4), (8, 4)], outline='k')
+    return i
+
+
 def clock32():
     i = Icon(32)
     i.oval('l', 1, 1, 30, 30, outline='k')
@@ -690,6 +717,7 @@ ICONS = [
     ('files32', files32), ('files16', files16),
     ('store32', store32), ('store16', store16),
     ('trash32', trash32), ('trash16', trash16), ('trashfull32', trashfull32),
+    ('backup32', backup32), ('backup16', backup16),
     ('clock32', clock32), ('world32', world32), ('tetris32', tetris32),
     ('app32', app32),
     ('fract32', lambda: fract(32)), ('fract16', lambda: fract(16)),

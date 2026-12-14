@@ -19,6 +19,12 @@ and again when the Store asks for the list, at most every 10 minutes. They
 include the System Update (sxsys.tar), which brings the desktop and its
 programs on the laptop up to that build without writing the card again.
 Packages of your own in FOLDER are kept.
+
+Backups: the Backup program on the laptop (sxbackup) sends a tar file of
+its settings and files with PUT /backup/<name>.tar (chunked); it is kept
+as FOLDER/backups/<name>.tar. GET /backups.txt lists them
+(name|KB|date), and GET /backups/<name>.tar sends one back for a restore.
+Delete old backups from that folder by hand.
 """
 import argparse
 import http.server
@@ -39,6 +45,7 @@ github_lock = threading.Lock()
 github_last = [0.0]
 
 SHORT = re.compile(r'^[a-z0-9_-]{1,8}(\.[a-z0-9_-]{1,3})?$')
+BACKUP_NAME = re.compile(r'^[A-Za-z0-9_-]{1,24}$')
 
 
 def app_info(text):
@@ -150,10 +157,88 @@ def github_update(folder, url, force=False):
             print(f'GitHub: could not fetch the nightly packages ({e})', file=sys.stderr)
 
 
+def backup_list(folder):
+    """backups.txt: name|KB|date, newest first"""
+    d = os.path.join(folder, 'backups')
+    rows = []
+    if os.path.isdir(d):
+        for f in os.listdir(d):
+            p = os.path.join(d, f)
+            if f.endswith('.tar') and os.path.isfile(p):
+                st = os.stat(p)
+                rows.append((st.st_mtime, f[:-4], (st.st_size + 1023) // 1024))
+    rows.sort(reverse=True)
+    return ''.join('%s|%d|%s\n' % (n, kb, time.strftime('%Y-%m-%d %H:%M', time.localtime(t)))
+                   for t, n, kb in rows)
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
     github = None               # the URL, with --github
 
+    def send_text(self, code, text):
+        body = text.encode('latin-1', 'replace')
+        self.send_response(code)
+        self.send_header('Content-Type', 'text/plain')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_PUT(self):
+        """a backup from the laptop: PUT /backup/<name>.tar, chunked or with a length"""
+        m = re.match(r'^/backup/([^/]+)\.tar$', self.path)
+        if not m or not BACKUP_NAME.match(m.group(1)):
+            self.send_text(400, 'bad backup name\n')
+            return
+        d = os.path.join(self.directory, 'backups')
+        os.makedirs(d, exist_ok=True)
+        name = m.group(1)
+        path = os.path.join(d, name + '.tar')
+        n = 1
+        while os.path.exists(path):          # never overwrite a backup
+            n += 1
+            path = os.path.join(d, '%s-%d.tar' % (name, n))
+        tmp = path + '.part'
+        got = 0
+        try:
+            with open(tmp, 'wb') as out:
+                if self.headers.get('Transfer-Encoding', '').lower() == 'chunked':
+                    while True:
+                        line = self.rfile.readline(64)
+                        size = int(line.split(b';')[0].strip() or b'0', 16)
+                        if size == 0:
+                            self.rfile.readline(64)
+                            break
+                        data = self.rfile.read(size)
+                        if len(data) != size:
+                            raise IOError('cut short')
+                        out.write(data)
+                        got += size
+                        self.rfile.readline(64)  # CRLF after the chunk
+                else:
+                    left = int(self.headers.get('Content-Length', '0'))
+                    while left > 0:
+                        data = self.rfile.read(min(left, 65536))
+                        if not data:
+                            raise IOError('cut short')
+                        out.write(data)
+                        got += len(data)
+                        left -= len(data)
+            if got < 1024:
+                raise IOError('too short to be a backup')
+            os.replace(tmp, path)
+        except (IOError, ValueError) as e:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            print(f'backup {name}: failed ({e})', file=sys.stderr)
+            self.send_text(400, 'the backup did not arrive whole\n')
+            return
+        print(f'backup saved: {path} ({got // 1024} KB)')
+        self.send_text(200, os.path.basename(path)[:-4] + '\n')
+
     def do_GET(self):
+        if self.path.split('?')[0] == '/backups.txt':
+            self.send_text(200, backup_list(self.directory))
+            return
         if self.path.split('?')[0] in ('/index.txt', '/'):
             if self.github:
                 github_update(self.directory, self.github)

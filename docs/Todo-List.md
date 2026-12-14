@@ -11,18 +11,20 @@
 
 ## Features and Software:
 ### OS
-- [ ] Look into a way to keep our kernel up to date when new versions are published to the main ELKS operating system release.
-    - In progress 2026-12-14 (PR 40): tools/upstream-check.sh and a weekly GitHub check (an issue labelled "upstream" lists new ELKS and Nano-X commits and any of our patches that no longer apply). This PR also moves to the latest ELKS and Nano-X. Both images checked in QEMU; tick once the nightly is checked.
+- [x] Look into a way to keep our kernel up to date when new versions are published to the main ELKS operating system release.
+    - Done 2026-12-14 (PR 40): tools/upstream-check.sh and a weekly GitHub check every Monday (an issue labelled "upstream" lists new ELKS and Nano-X commits and any of our patches that no longer apply; no issue while we are up to date). Moved to the latest ELKS and Nano-X. The nightly runs ELKS commit 5248831 in QEMU with the 387 still shared; the GitHub check ran green.
 - [ ] The laptops store will be able to do the update the kernel along with all other software we change and make, but it will have a warning to the user that if anything goes wrong the card will require re-flashing so they should make sure their files are backed up before updating.
     - In progress 2026-12-14 (PR 40): System Update now replaces the kernel (old one kept as /linux.old) plus ktcp and shutdown; the Store warns first. Checked in QEMU (update, restart, clean shutdown). Needs a laptop check: the first update after this still uses the card's old sxpkg, so the kernel goes in on the second update (or after writing the card once).
-- [ ] Default wallpaper in new builds to the logo wallpaper as it gives the best performance of the image based backgrounds.
-    - In progress 2026-12-14 (PR 40): Logo is the default. Seen in QEMU.
-- [ ] Able to set the home / default folder to open to in the file manager 
-    - In progress 2026-12-14 (PR 40): Files > View > Set as Home Folder, and View > Home Folder to go back. Checked in QEMU.
-- [ ] Trashcan to show on the desktop icon when items are in it and allow the user to right click and empty from the icon. 
-    - In progress 2026-12-14 (PR 40): the Trash icon shows paper in the bin when the Trash isn't empty; right-click > Empty Trash (Files asks first). Checked in QEMU.
+- [x] Default wallpaper in new builds to the logo wallpaper as it gives the best performance of the image based backgrounds.
+    - Done 2026-12-14 (PR 40): Logo is the default. Seen on the nightly in QEMU.
+- [x] Able to set the home / default folder to open to in the file manager 
+    - Done 2026-12-14 (PR 40): Files > View > Set as Home Folder, and View > Home Folder to go back. Checked on the nightly in QEMU.
+- [x] Trashcan to show on the desktop icon when items are in it and allow the user to right click and empty from the icon. 
+    - Done 2026-12-14 (PR 40): the Trash icon shows paper in the bin when the Trash isn't empty; right-click > Empty Trash (Files asks first). Checked on the nightly in QEMU.
 - [ ] Look into support the USB port for storage if it doesn't already work so it the user can more easily move files to and from the laptop.
+    - In progress 2026-12-14 (PR 41): the chip is a CH375B at port 0x260 (from the laptop's DOS CONFIG.SYS). New `usbinfo` command finds it and, with a stick plugged in, shows the stick's size and partitions (read only). Josh: please run `usbinfo` on the laptop with and without a stick and send the output. The USB disk driver comes next.
 - [ ] A backup and restore tool for the users OS settings and files. Can backup to a mounted USB or to a configured software store server that is online.
+    - In progress 2026-12-14 (PR 41): new Backup app (desktop icon, Start > Programs) backs up settings (/etc, /bootopts, /root) and /data to the store server, lists the backups and restores one. Checked in QEMU on both images (back up, change and delete files, restore, file dates kept, clean shutdown). Backup to a USB stick comes with the USB driver.
 - [ ] Programs installed from the store can provide their own desktop and menu icon.
 - [ ] Start menu can have sub categories for programs (Games, Office, Development, Accessories, etc.)
     - The software store should sort installable programs into these categories.

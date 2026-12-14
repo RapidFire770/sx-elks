@@ -245,6 +245,11 @@ desktop, `nxdsktop`, is still on the card.
   and MAC address, plus the `ne0=` line for `/bootopts`. Warns if the IRQ
   clashes with the touchpad (3) or the PS/2 mouse (12).
 - `netsetup`: network on/off at boot, and chip detection (see below).
+- `usbinfo`: looks for the CH375B USB chip at port 0x260 (`usbinfo 0x250`
+  tries another port, `usbinfo all` the ones other laptops use), prints its
+  version, and with a USB stick plugged in, the stick's size and
+  partitions. It only reads. It is the first step towards a USB disk
+  driver.
 
 ### Installing programs on the data partition
 
@@ -312,6 +317,29 @@ On the laptop, open the Store, press Server... and type the PC's address
   `id|version|name|KB|file|about`.
 - A package can't replace a program in `/data/bin` that another package
   installed.
+
+### Backup
+
+Backup (desktop icon, or Start > Programs > Backup) copies your settings and
+files to the PC that runs the store server, and puts them back. It uses the
+same server address as the Store.
+
+- **Settings** is `/etc`, `/bootopts` and the home folder `/root`. **Files**
+  is everything on the data partition `/data`, except the Trash.
+- Back Up Now sends one tar file to the server, which keeps it in
+  `store/backups/` as `YYMMDD-HHMM.tar` (the laptop's date and time). An
+  older backup is never overwritten. The list shows the backups on the
+  server, newest first.
+- Restore... (or Enter on a backup) asks first, then puts every file from
+  that backup back where it was, with the date it had. Files with the same
+  name are replaced; other files are left alone. Restart afterwards so the
+  desktop and the boot setup use the restored settings.
+- A backup is a plain tar file, so you can open it on the PC too
+  (`tar -tvf store/backups/261214-0031.tar`).
+- Restore only writes into `/etc`, `/bootopts`, `/root` and `/data`, so a
+  damaged or strange tar file can't overwrite the programs.
+
+A backup to a USB stick will come with the USB driver.
 
 ## Network and remote access
 
