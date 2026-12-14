@@ -102,6 +102,7 @@ struct mitem {
 static const struct mitem programs_menu[] = {
 	{ "Files",        ic_files16,    A_RUN,   0, "sxfiles" },
 	{ "Store",        ic_store16,    A_RUN,   0, "sxstore" },
+	{ "Backup",       ic_backup16,   A_RUN,   0, "sxbackup" },
 	{ "Terminal",     ic_terminal16, A_RUN,   0, "nxterm" },
 	{ "Text Editor",  ic_editor16,   A_RUN,   0, "nxedit" },
 	{ "Calculator",   ic_calc16,     A_RUN,   0, "nxcalc" },
@@ -188,7 +189,7 @@ static struct app apps[MAXAPPS];
 static struct mitem progs[NPROGS + 1 + MAXAPPS];
 
 /* desktop right-click > Add Icon: the programs that have no icon yet */
-#define NKNOWN		12
+#define NKNOWN		13
 static struct mitem add_menu[NKNOWN + MAXAPPS];
 
 static struct {
@@ -227,6 +228,7 @@ static const struct dicon known_icons[NKNOWN] = {
 	{ "World Map",    ic_world32,    ic_world16,    A_RUN,   "nxworld" },
 	{ "Tetris",       ic_tetris32,   ic_tetris16,   A_RUN,   "nxtetris" },
 	{ "Fractal",      ic_fract32,    ic_fract16,    A_RUN,   "sxfract" },
+	{ "Backup",       ic_backup32,   ic_backup16,   A_RUN,   "sxbackup" },
 };
 #define NDEFAULT	8
 #define ICONS_FILE	"/etc/sxdesk.icons"	/* see sxconf.h */
@@ -820,6 +822,7 @@ static const struct {
 	{ "Terminal",    ic_terminal16 },
 	{ "Files",       ic_files16 },
 	{ "Files - Trash", ic_trash16 },	/* after Files: the last match wins */
+	{ "Backup",      ic_backup16 },
 	{ "Store",       ic_store16 },
 	{ "Text Editor", ic_editor16 },
 	{ "Calculator",  ic_calc16 },

@@ -22,7 +22,9 @@
 - [ ] Trashcan to show on the desktop icon when items are in it and allow the user to right click and empty from the icon. 
     - In progress 2026-12-14 (PR 40): the Trash icon shows paper in the bin when the Trash isn't empty; right-click > Empty Trash (Files asks first). Checked in QEMU.
 - [ ] Look into support the USB port for storage if it doesn't already work so it the user can more easily move files to and from the laptop.
+    - In progress 2026-12-14 (PR 41): the chip is a CH375B at port 0x260 (from the laptop's DOS CONFIG.SYS). New `usbinfo` command finds it and, with a stick plugged in, shows the stick's size and partitions (read only). Josh: please run `usbinfo` on the laptop with and without a stick and send the output. The USB disk driver comes next.
 - [ ] A backup and restore tool for the users OS settings and files. Can backup to a mounted USB or to a configured software store server that is online.
+    - In progress 2026-12-14 (PR 41): new Backup app (desktop icon, Start > Programs) backs up settings (/etc, /bootopts, /root) and /data to the store server, lists the backups and restores one. Checked in QEMU on both images (back up, change and delete files, restore, file dates kept, clean shutdown). Backup to a USB stick comes with the USB driver.
 - [ ] Programs installed from the store can provide their own desktop and menu icon.
 - [ ] Start menu can have sub categories for programs (Games, Office, Development, Accessories, etc.)
     - The software store should sort installable programs into these categories.

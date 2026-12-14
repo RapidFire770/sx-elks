@@ -13,3 +13,5 @@ src/sxdesk/sxfiles
 src/sxdesk/sxfract
 src/sxdesk/sxset
 src/sxdesk/sxstore
+src/sxdesk/sxbackup
+src/usbinfo/usbinfo

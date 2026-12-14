@@ -1,6 +1,6 @@
 # sxdesk, the SX-ELKS desktop, sxset, its Settings program, sxfiles, the
-# file manager, sxstore, the software store, and sxfract, the Fractal
-# demo of the 387. Built by ../../build.sh
+# file manager, sxstore, the software store, sxbackup, Backup, and
+# sxfract, the Fractal demo of the 387. Built by ../../build.sh
 # with ELKS=<path to elks tree>, after Nano-X (extapps/microwindows) is built.
 # icons.h and fileicons.h are made by gen_icons.py (needs Pillow) and are
 # kept in git, so the build doesn't need Python. The same goes for the
@@ -16,7 +16,7 @@ LDLIBS += -lnano-X
 
 WALLPAPERS = earth.sxw mountains.sxw logo.sxw
 
-all: sxdesk sxset sxfiles sxstore sxfract
+all: sxdesk sxset sxfiles sxstore sxfract sxbackup
 
 sxdesk.o: sxdesk.c icons.h sxconf.h sxcpu.h
 
@@ -24,9 +24,11 @@ sxset.o: sxset.c sxconf.h
 
 sxfiles.o: sxfiles.c fileicons.h
 
-sxstore.o: sxstore.c fileicons.h sxcpu.h
+sxstore.o: sxstore.c fileicons.h sxcpu.h sxnet.h
 
 sxfract.o: sxfract.c
+
+sxbackup.o: sxbackup.c sxnet.h sxpaint.h
 
 sxdesk: sxdesk.o $(MWSRC)/lib/libnano-X.a
 	$(LD) $(LDFLAGS) -o $@ sxdesk.o $(LDLIBS)
@@ -43,10 +45,13 @@ sxstore: sxstore.o $(MWSRC)/lib/libnano-X.a
 sxfract: sxfract.o $(MWSRC)/lib/libnano-X.a
 	$(LD) $(LDFLAGS) -o $@ sxfract.o $(LDLIBS)
 
-install: sxdesk sxset sxfiles sxstore sxfract
-	cp sxdesk sxset sxfiles sxstore sxfract $(ELKS)/elkscmd/rootfs_template/bin/
+sxbackup: sxbackup.o $(MWSRC)/lib/libnano-X.a
+	$(LD) $(LDFLAGS) -maout-heap=2048 -maout-stack=4096 -o $@ sxbackup.o $(LDLIBS)
+
+install: sxdesk sxset sxfiles sxstore sxfract sxbackup
+	cp sxdesk sxset sxfiles sxstore sxfract sxbackup $(ELKS)/elkscmd/rootfs_template/bin/
 	mkdir -p $(ELKS)/elkscmd/rootfs_template/lib/sxdesk
 	cp $(WALLPAPERS) $(ELKS)/elkscmd/rootfs_template/lib/sxdesk/
 
 clean:
-	rm -f sxdesk sxset sxfiles sxstore sxfract *.o
+	rm -f sxdesk sxset sxfiles sxstore sxfract sxbackup *.o
