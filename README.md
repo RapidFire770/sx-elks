@@ -418,6 +418,23 @@ python3 tools/store-server.py store --github --print
 It lists the printers it found when it starts. On Linux and macOS those
 are the CUPS printers (`lpstat -e`); on Windows, the printers in Settings.
 
+On Linux, CUPS must be installed **and running**, with `cups-filters` for
+text files. A printer on the network can show up in `lpstat -e` even while
+CUPS is stopped, but nothing prints then. The server says what is missing
+when it starts. On Alpine (for example a Raspberry Pi):
+
+```sh
+sudo apk add cups cups-client cups-filters
+sudo rc-service cupsd start && sudo rc-update add cupsd
+lpstat -r                          # "scheduler is running"
+lp -d PRINTER /etc/hostname        # a test page from the PC itself
+```
+
+(Debian/Ubuntu: `sudo apt install cups cups-filters`, then
+`sudo systemctl enable --now cups`.) If the network printer still won't
+print, add it to CUPS for good:
+`sudo lpadmin -p NAME -E -v ipp://PRINTER-ADDRESS/ipp/print -m everywhere`.
+
 - On the laptop: right-click a file in Files > **Print...**, or in the Text
   Editor File > **Print...** (it saves the file first). The Print window
   shows the PC's printers with the default one chosen, the number of
