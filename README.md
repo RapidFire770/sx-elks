@@ -435,6 +435,16 @@ lp -d PRINTER /etc/hostname        # a test page from the PC itself
 print, add it to CUPS for good:
 `sudo lpadmin -p NAME -E -v ipp://PRINTER-ADDRESS/ipp/print -m everywhere`.
 
+If `lp` still says "No such file or directory", look at the end of CUPS's
+log (`sudo tail /var/log/cups/error_log`). "Unable to connect to
+NAME.local ... Name does not resolve" means the PC can't look up the
+printer's network name; Alpine can't look up `.local` names at all. Give
+the printer a fixed IP address in your router and tell the PC its name:
+
+```sh
+echo 'PRINTER-IP NAME.local' | sudo tee -a /etc/hosts
+```
+
 - On the laptop: right-click a file in Files > **Print...**, or in the Text
   Editor File > **Print...** (it saves the file first). The Print window
   shows the PC's printers with the default one chosen, the number of

@@ -338,6 +338,11 @@ These each cost a debugging session. Check new code against them.
   scheduler (`cupsd`) isn't running, but `lp` then fails with "No such file
   or directory". `store-server.py --print` checks `lpstat -r` and the text
   filter (`cups-filters`) and says what to install or start.
+- CUPS on Alpine (musl): printing to a DNS-SD-found printer makes cupsd
+  create a temporary queue, which fails ("lp: No such file or directory";
+  error_log: "NAME.local ... Name does not resolve") because musl has no
+  mDNS lookup. An `/etc/hosts` line for `NAME.local` fixes it; on Josh's Pi
+  `lpadmin` answered "Forbidden" even with sudo, so prefer the hosts line.
 - A >64 MB disk in QEMU needs `-drive file=F,format=raw,if=none,id=d0
   -device ide-hd,drive=d0,bus=ide.0,unit=0,cyls=N,heads=16,secs=63,bios-chs-trans=none`
   (N = 520 for 256 MB) or the MBR loader fails with `ELKS....3!`. Without
