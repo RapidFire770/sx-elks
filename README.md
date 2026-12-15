@@ -194,6 +194,11 @@ hardware facts, pitfalls and the project's rules.
   Colours work the way the ELKS text console does them, so text programs
   such as Big Clock (`ttyclock`) look the same as at the `#` prompt
   (`patches/microwindows/0022`).
+- Text Editor (`nxedit`): lines longer than the window scroll sideways.
+  The view follows the cursor (it jumps 8 columns at a time, since each
+  move redraws the text), and the scroll bar under the text moves it with
+  the mouse: arrows, a click beside the slider for a page, or drag the
+  slider (`patches/microwindows/0025`).
 - Calculator (`nxcalc`): click the buttons or type: digits, `.`, `+ - * /`
   (also on the keypad), Enter or `=` for the result, Backspace to rub out a
   digit, Esc, Delete or `C` to clear.

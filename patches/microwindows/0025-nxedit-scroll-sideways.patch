@@ -1,0 +1,515 @@
+SX-ELKS: Text Editor lines longer than the window can be scrolled to
+
+Upstream nxedit only draws a line from column 0, so text past the
+right edge of the window could not be seen or reached.
+
+- scroll_x is the first column shown; every column-to-pixel step goes
+  through COL_X(). Text, the selection and the cursor left of it are
+  not drawn.
+- keep_cursor_visible() also scrolls sideways, in jumps (HSTEP = 8
+  columns past the edge, half a window back), because each change
+  redraws the whole text and that is slow on a 386SX. Near the start
+  of a line the view goes back to column 0.
+- A scroll bar under the text rows (the status line keeps the full
+  width): arrows move HSTEP columns and repeat while held, the track a
+  page, the thumb can be dragged. Its range is the longest line drawn
+  on screen (no need to read lines that aren't shown). The vertical
+  bar and the visible rows are now 16 pixels shorter to make room.
+- Dragging a selection off the left edge scrolls back.
+- redraw() drew the cursor 2 pixels taller than draw_cursor_at(), so
+  moving it after a redraw left a dot under the old place.
+
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -51,6 +51,10 @@
+  *                   right-click for a menu; the clipboard is /tmp/clipboard)
+  *   Escape          quit
+  *
++ * SX-ELKS: lines longer than the window scroll sideways. The view follows
++ * the cursor in jumps of HSTEP columns, and the scroll bar at the bottom
++ * moves it with the mouse.
++ *
+  */
+ 
+ #include <stdio.h>
+@@ -202,6 +206,14 @@
+ static unsigned short cx = 0;
+ static unsigned short cy = 0;
+ static int scroll_y = 0;
++/* SX-ELKS: the first column shown (lines longer than the window scroll
++   sideways), the one the text was last drawn with, and the longest line
++   seen on screen (for the bottom scroll bar) */
++static int scroll_x = 0;
++static int drawn_x = 0;
++static int long_len = 0;
++#define COL_X(c)    (LEFT_MARGIN + ((int)(c) - scroll_x) * CHAR_WIDTH)
++#define HSTEP       8           /* columns per arrow click; edges jump this much */
+ 
+ static int swap_fd = -1;
+ static char swap_path[32];
+@@ -860,7 +872,8 @@
+ {
+     int visible_rows;
+ 
+-    visible_rows = (WIN_H - TOP_MARGIN - LINE_HEIGHT - 4) / LINE_HEIGHT;
++    /* SX-ELKS: above the status line and the bottom scroll bar (16) */
++    visible_rows = (WIN_H - TOP_MARGIN - LINE_HEIGHT - 4 - 16) / LINE_HEIGHT;
+     if (visible_rows < 1) {
+         visible_rows = 1;
+     }
+@@ -868,6 +881,14 @@
+     return visible_rows;
+ }
+ 
++/* SX-ELKS: whole columns that fit beside the vertical scroll bar */
++static int visible_cols_count(void)
++{
++    int n = (WIN_W - LEFT_MARGIN) / CHAR_WIDTH;
++
++    return n < 1 ? 1 : n;
++}
++
+ static int first_visible_line(void)
+ {
+     int first_line;
+@@ -965,9 +986,15 @@
+ 
+     s = cache_get_line(line_no);
+     len = c_strlen_u(s);
++    if (len > long_len) {
++        long_len = len;
++    }
++    if (col < scroll_x) {
++        col = scroll_x;         /* SX-ELKS: scrolled sideways */
++    }
+ 
+     if (col < len) {
+-        GrText(win, gc, LEFT_MARGIN + (int)col * CHAR_WIDTH, y,
++        GrText(win, gc, COL_X(col), y,
+                s + col, len - col, GR_TFASCII);
+     }
+     if (!sel_range(&l1, &c1, &l2, &c2) || line_no < l1 || line_no > l2) {
+@@ -985,7 +1012,7 @@
+         return;
+     }
+     set_fg(C_SEL);
+-    GrFillRect(win, gc, LEFT_MARGIN + (int)a * CHAR_WIDTH, y - LINE_HEIGHT + 1,
++    GrFillRect(win, gc, COL_X(a), y - LINE_HEIGHT + 1,
+                (int)(b - a) * CHAR_WIDTH, LINE_HEIGHT);
+     if (b > len) {
+         b = len;
+@@ -993,7 +1020,7 @@
+     if (a < b) {
+         GrSetGCForeground(gc, GR_RGB(255, 255, 255));
+         GrSetGCBackground(gc, C_SEL);
+-        GrText(win, gc, LEFT_MARGIN + (int)a * CHAR_WIDTH, y,
++        GrText(win, gc, COL_X(a), y,
+                s + a, b - a, GR_TFASCII);
+         GrSetGCBackground(gc, BGCOLOR);
+     }
+@@ -1017,7 +1044,10 @@
+         return;
+     }
+ 
+-    x = LEFT_MARGIN + (int)col * CHAR_WIDTH;
++    if (col < scroll_x) {
++        col = scroll_x;
++    }
++    x = COL_X(col);
+     y = line_baseline_y(line_no);
+ 
+     clear_rect(x, y - LINE_HEIGHT + 1, WIN_W - x, LINE_HEIGHT);
+@@ -1054,11 +1084,11 @@
+     int cursor_x;
+     int cursor_y;
+ 
+-    if (!line_is_visible(line_no)) {
++    if (!line_is_visible(line_no) || (int)col < scroll_x) {
+         return;
+     }
+ 
+-    cursor_x = LEFT_MARGIN + (int)col * CHAR_WIDTH;
++    cursor_x = COL_X(col);
+     cursor_y = line_baseline_y(line_no);
+ 
+     set_fg(color);
+@@ -1094,8 +1124,8 @@
+     s = cache_get_line(line_no);
+     len = c_strlen_u(s);
+ 
+-    if (col < len) {
+-        x = LEFT_MARGIN + (int)col * CHAR_WIDTH;
++    if (col < len && (int)col >= scroll_x) {
++        x = COL_X(col);
+         y = line_baseline_y(line_no);
+         GrText(win, gc, x, y, s + col, 1, GR_TFASCII);
+     }
+@@ -1112,6 +1142,7 @@
+ #define SB_W        16
+ static GR_WINDOW_ID sbar;
+ static void sb_draw(int force);
++static void hb_draw(int force);
+ 
+ static void draw_status(void)
+ {
+@@ -1153,10 +1184,9 @@
+ 
+     GrClearWindow(win, GR_FALSE);
+ 
+-    visible_rows = (WIN_H - TOP_MARGIN - LINE_HEIGHT - 4) / LINE_HEIGHT;
+-    if (visible_rows < 1) {
+-        visible_rows = 1;
+-    }
++    visible_rows = visible_rows_count();
++    drawn_x = scroll_x;
++    long_len = 0;
+ 
+     first_line = scroll_y / LINE_HEIGHT;
+     if (first_line < 0) {
+@@ -1166,7 +1196,7 @@
+     y = TOP_MARGIN;
+ 
+     for (line_no = (unsigned short)first_line;
+-         line_no < line_count && y < WIN_H - LINE_HEIGHT;
++         line_no < line_count && line_no < first_line + visible_rows;
+          line_no++) {
+         draw_text_from(line_no, 0, y);
+         y += LINE_HEIGHT;
+@@ -1175,24 +1205,28 @@
+     ensure_edit_current();
+ 
+     if (cy >= (unsigned short)first_line &&
+-        cy < (unsigned short)(first_line + visible_rows)) {
+-        cursor_x = LEFT_MARGIN + (int)cx * CHAR_WIDTH;
++        cy < (unsigned short)(first_line + visible_rows) &&
++        (int)cx >= scroll_x) {
++        cursor_x = COL_X(cx);
+         cursor_y = TOP_MARGIN + ((int)cy - first_line) * LINE_HEIGHT;
+ 
++        /* SX-ELKS: as tall as draw_cursor_at's, or moving it leaves a dot */
+         GrLine(win, gc,
+                cursor_x, cursor_y - LINE_HEIGHT + 2,
+-               cursor_x, cursor_y + 2);
++               cursor_x, cursor_y);
+     }
+ 
+     draw_status();
+     sb_draw(0);
++    hb_draw(0);
+     GrFlush();
+ }
+ 
+ static void repaint_after_key(unsigned short old_cx, unsigned short old_cy,
+                               int old_scroll_y)
+ {
+-    if (scroll_y != old_scroll_y || paint_action.mode == PAINT_FULL) {
++    if (scroll_y != old_scroll_y || scroll_x != drawn_x ||
++        paint_action.mode == PAINT_FULL) {
+         redraw();
+         return;
+     }
+@@ -1228,6 +1262,10 @@
+     }
+ 
+     sb_draw(0);         /* the thumb, if the number of lines changed */
++    if (edit_len > long_len && (int)cy == edit_line) {
++        long_len = edit_len;
++    }
++    hb_draw(0);
+     GrFlush();
+ }
+ 
+@@ -1236,9 +1274,16 @@
+     int top_line;
+     int visible_rows;
+ 
+-    visible_rows = (WIN_H - TOP_MARGIN - LINE_HEIGHT - 4) / LINE_HEIGHT;
+-    if (visible_rows < 1) {
+-        visible_rows = 1;
++    visible_rows = visible_rows_count();
++
++    /* SX-ELKS: and sideways, in jumps, as each move redraws the window */
++    if ((int)cx < scroll_x) {
++        scroll_x = (int)cx - visible_cols_count() / 2;
++    } else if ((int)cx >= scroll_x + visible_cols_count()) {
++        scroll_x = (int)cx - visible_cols_count() + HSTEP;
++    }
++    if (scroll_x < 0 || (int)cx < visible_cols_count() - HSTEP) {
++        scroll_x = 0;           /* near the start: show it from column 0 */
+     }
+ 
+     top_line = scroll_y / LINE_HEIGHT;
+@@ -2274,6 +2319,7 @@
+         load_file(path);
+         doc_dirty = 0;
+         scroll_y = 0;
++        scroll_x = 0;
+         set_title();
+         redraw();
+     } else {
+@@ -2429,6 +2475,7 @@
+         doc_new_empty();
+         doc_dirty = 0;
+         scroll_y = 0;
++        scroll_x = 0;
+         set_title();
+         redraw();
+         break;
+@@ -2600,8 +2647,11 @@
+     if (line < 0) {
+         line = 0;
+     }
+-    col = (x - LEFT_MARGIN + CHAR_WIDTH / 2) / CHAR_WIDTH;
+-    if (x < LEFT_MARGIN || col < 0) {
++    col = scroll_x + (x - LEFT_MARGIN + CHAR_WIDTH / 2) / CHAR_WIDTH;
++    if (x < LEFT_MARGIN) {
++        col = scroll_x - 1;     /* dragged off the left: scroll back */
++    }
++    if (col < 0) {
+         col = 0;
+     }
+     len = c_strlen_u(cache_get_line((unsigned short)line));
+@@ -2641,8 +2691,8 @@
+     unsigned short old_cx = cx, old_cy = cy;
+     int had, in_sel = 0;
+ 
+-    if (e->y > WIN_H - LINE_HEIGHT - 4) {
+-        return;                 /* the status bar */
++    if (e->y > WIN_H - LINE_HEIGHT - 4 - SB_W) {
++        return;                 /* the bottom scroll bar and the status bar */
+     }
+     text_pos(e->x, e->y, &l, &c);
+     had = sel_range(&l1, &c1, &l2, &c2);
+@@ -2695,7 +2745,7 @@
+     }
+     set_cursor(l, c);
+     keep_cursor_visible();
+-    if (scroll_y != old_scroll_y) {
++    if (scroll_y != old_scroll_y || scroll_x != drawn_x) {
+         redraw();
+         return;
+     }
+@@ -2830,13 +2880,140 @@
+     scroll_to((int)((long)(y - sb_drag - SB_W) * max / (track - th)));
+ }
+ 
++/*
++ * SX-ELKS: the bottom scroll bar, for lines longer than the window. It
++ * moves the view HSTEP columns per arrow click (each step redraws the
++ * text, which is slow on a 386SX), a page per click in the track, or to
++ * where the thumb is dragged. Its width is the longest line on screen.
++ */
++static GR_WINDOW_ID hbar;
++static int hb_w;
++static int sb_horiz;            /* the held arrow is the bottom bar's */
++
++static int hb_total(void)
++{
++    int n = long_len + 1;       /* +1: room for the cursor after the end */
++
++    if (n < scroll_x + visible_cols_count())
++        n = scroll_x + visible_cols_count();
++    return n;
++}
++
++static void hb_thumb(int *tx, int *tw)
++{
++    int vis = visible_cols_count(), track = hb_w - 2 * SB_W;
++    int n = hb_total(), max = n - vis;
++
++    *tw = 0;
++    *tx = SB_W;
++    if (max <= 0 || track < 8)
++        return;
++    *tw = (long)track * vis / n;
++    if (*tw < 8)
++        *tw = 8;
++    *tx = SB_W + (long)(track - *tw) * scroll_x / max;
++}
++
++static void hb_raised(int x, int y, int w, int h)
++{
++    ui_fill(hbar, C_FACE, x, y, w, h);
++    GrSetGCForeground(ugc, C_WHITE);
++    GrLine(hbar, ugc, x, y, x + w - 2, y);
++    GrLine(hbar, ugc, x, y, x, y + h - 2);
++    GrSetGCForeground(ugc, C_BLACK);
++    GrLine(hbar, ugc, x, y + h - 1, x + w - 1, y + h - 1);
++    GrLine(hbar, ugc, x + w - 1, y, x + w - 1, y + h - 1);
++    GrSetGCForeground(ugc, C_SHADOW);
++    GrLine(hbar, ugc, x + 1, y + h - 2, x + w - 2, y + h - 2);
++    GrLine(hbar, ugc, x + w - 2, y + 1, x + w - 2, y + h - 2);
++}
++
++static void hb_draw(int force)
++{
++    static int last_tx = -1, last_tw = -1;
++    int tx, tw, k, c = SB_W / 2 - 1;
++
++    if (!hbar || hb_w < 2 * SB_W)
++        return;
++    hb_thumb(&tx, &tw);
++    if (!force && tx == last_tx && tw == last_tw)
++        return;
++    last_tx = tx;
++    last_tw = tw;
++    ui_fill(hbar, GR_RGB(224, 224, 224), SB_W, 0, hb_w - 2 * SB_W, SB_W);
++    hb_raised(0, 0, SB_W, SB_W);
++    hb_raised(hb_w - SB_W, 0, SB_W, SB_W);
++    GrSetGCForeground(ugc, C_BLACK);
++    for (k = 0; k < 4; k++) {   /* a left and a right arrow */
++        GrLine(hbar, ugc, 6 + k, c - k, 6 + k, c + k);
++        GrLine(hbar, ugc, hb_w - 7 - k, c - k, hb_w - 7 - k, c + k);
++    }
++    if (tw)
++        hb_raised(tx, 0, tw, SB_W);
++}
++
++/* show the text from column 'first' (the cursor stays where it is) */
++static void hscroll_to(int first)
++{
++    int max = hb_total() - visible_cols_count();
++
++    if (first > max)
++        first = max;
++    if (first < 0)
++        first = 0;
++    if (first == scroll_x)
++        return;
++    scroll_x = first;
++    redraw();
++}
++
++static void hb_button_down(int x)
++{
++    int tx, tw, vis = visible_cols_count();
++
++    sb_rep_count = 0;
++    hb_thumb(&tx, &tw);
++    if (x < SB_W)
++        sb_rep = -HSTEP;
++    else if (x >= hb_w - SB_W)
++        sb_rep = HSTEP;
++    else if (tw && x < tx)
++        sb_rep = -(vis - HSTEP);
++    else if (tw && x >= tx + tw)
++        sb_rep = vis - HSTEP;
++    else if (tw) {
++        sb_drag = x - tx;
++        sb_horiz = 1;
++        GrSelectEvents(hbar, SB_EVENTS | GR_EVENT_MASK_MOUSE_MOTION);
++        return;
++    } else
++        return;
++    sb_horiz = 1;
++    hscroll_to(scroll_x + sb_rep);
++}
++
++static void hb_motion(int x)
++{
++    int tx, tw, track = hb_w - 2 * SB_W;
++    int max = hb_total() - visible_cols_count();
++
++    hb_thumb(&tx, &tw);
++    if (max <= 0 || track - tw <= 0)
++        return;
++    hscroll_to((int)((long)(x - sb_drag - SB_W) * max / (track - tw)));
++}
++
+ static void sb_place(void)
+ {
+-    sb_h = WIN_H - LINE_HEIGHT - 3;
++    /* the text rows' height: above the bottom bar and the status line */
++    sb_h = WIN_H - LINE_HEIGHT - 3 - SB_W;
+     if (sb_h < 2 * SB_W)
+         sb_h = 2 * SB_W;
+     GrMoveWindow(sbar, WIN_W, MBAR_H);
+     GrResizeWindow(sbar, SB_W, sb_h);
++    hb_w = WIN_W;
++    GrMoveWindow(hbar, 0, MBAR_H + sb_h);
++    GrResizeWindow(hbar, hb_w, SB_W);
+ }
+ 
+ static int nx_init(void)
+@@ -2860,8 +3037,10 @@
+         -1, -1, WIN_W + SB_W, WIN_H + MBAR_H, C_FACE);
+     mbar = GrNewWindow(frame, 0, 0, WIN_W + SB_W, MBAR_H, 0, C_FACE, 0);
+     win = GrNewWindow(frame, 0, MBAR_H, WIN_W, WIN_H, 0, BGCOLOR, 0);
+-    sb_h = WIN_H - LINE_HEIGHT - 3;
++    sb_h = WIN_H - LINE_HEIGHT - 3 - SB_W;
+     sbar = GrNewWindow(frame, WIN_W, MBAR_H, SB_W, sb_h, 0, C_FACE, 0);
++    hb_w = WIN_W;
++    hbar = GrNewWindow(frame, 0, MBAR_H + sb_h, hb_w, SB_W, 0, C_FACE, 0);
+ 
+     if (frame == 0 || win == 0) {
+         GrClose();
+@@ -2889,12 +3068,14 @@
+ 
+     GrSelectEvents(win, TEXT_EVENTS);
+     GrSelectEvents(sbar, SB_EVENTS);
++    GrSelectEvents(hbar, SB_EVENTS);
+     GrSelectEvents(mbar, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
+     GrSelectEvents(frame, GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ |
+                    GR_EVENT_MASK_UPDATE);
+ 
+     GrMapWindow(win);
+     GrMapWindow(sbar);
++    GrMapWindow(hbar);
+     GrMapWindow(mbar);
+     GrMapWindow(frame);
+     set_title();
+@@ -2953,13 +3134,18 @@
+         case GR_EVENT_TYPE_TIMEOUT:
+             if (sb_rep) {
+                 sb_rep_count++;
+-                scroll_to(first_visible_line() + sb_rep);
++                if (sb_horiz)
++                    hscroll_to(scroll_x + sb_rep);
++                else
++                    scroll_to(first_visible_line() + sb_rep);
+             }
+             break;
+ 
+         case GR_EVENT_TYPE_EXPOSURE:
+             if (ev.exposure.wid == sbar)
+                 sb_draw(1);
++            else if (ev.exposure.wid == hbar)
++                hb_draw(1);
+             else if (ev.exposure.wid == win)
+                 redraw();
+             else if (ev.exposure.wid == mbar)
+@@ -3003,8 +3189,15 @@
+             } else if (ev.button.wid == sbar) {
+                 if (fmenu)
+                     fm_close();
+-                else
++                else {
++                    sb_horiz = 0;
+                     sb_button_down(ev.button.y);
++                }
++            } else if (ev.button.wid == hbar) {
++                if (fmenu)
++                    fm_close();
++                else
++                    hb_button_down(ev.button.x);
+             }
+             break;
+ 
+@@ -3013,6 +3206,7 @@
+             if (sb_drag >= 0) {
+                 sb_drag = -1;
+                 GrSelectEvents(sbar, SB_EVENTS);
++                GrSelectEvents(hbar, SB_EVENTS);
+             }
+             if (dragging)
+                 text_button_up();
+@@ -3025,6 +3219,8 @@
+                 text_drag(ev.mouse.x, ev.mouse.y);
+             else if (sb_drag >= 0 && ev.mouse.wid == sbar)
+                 sb_motion(ev.mouse.y);
++            else if (sb_drag >= 0 && ev.mouse.wid == hbar)
++                hb_motion(ev.mouse.x);
+             break;
+ 
+         case GR_EVENT_TYPE_KEY_DOWN:
