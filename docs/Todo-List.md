@@ -10,9 +10,11 @@
 - [x] Sounds when going down for a shutdown or reboot can get stuck playing on a note until the system shuts off and gets powered off.
     - In progress 2026-12-15 (PR 51): the Music Player held its notes when it was closed by Shut Down (seen in QEMU on the nightly: a note rang on to the end). It now lets them go however it ends, Shut Down stops any note left, and the desktop sounds use their own instrument again after the Music Player. Silent after Shut Down in QEMU. Josh: please try Shut Down and Restart while a song plays.
     - Done 2026-12-15 (PR 51): Josh confirmed on the laptop that no sound is left playing.
-- [x] Reboot has broken at some point again after updates and gets stuck at that BIOS screen again (AMIBIOS, after "Pri Master: 20121107 CF 2GB").
+- [ ] Reboot has broken at some point again after updates and gets stuck at that BIOS screen again (AMIBIOS, after "Pri Master: 20121107 CF 2GB").
     - In progress 2026-12-15 (PR 51): Restart now resets the whole laptop through the M6117 chipset's watchdog (like switching it off and on) instead of only the processor, which left the other chips as they were. Checked in QEMU with a stand-in for the chipset, and that it falls back to the old way without one. Josh: please try Restart a few times on the laptop.
     - Done 2026-12-15 (PR 51): Josh confirmed on the laptop that Restart works again.
+    - Reopened 2026-12-15: Josh says it still hangs at the same screen now and then.
+    - In progress 2026-12-15 (PR 55): before the reset the kernel now waits for the CF card to finish writing (it can still be busy after the last writes of the shutdown), and waits longer for it after its own reset. Restart still works in QEMU, with and without the chipset stand-in, and the disk checks clean afterwards. Josh: please try Restart several times, also right after saving a file.
 
 ## Features and Software:
 ### OS

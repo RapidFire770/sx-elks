@@ -1,0 +1,68 @@
+SX-ELKS: Restart still hung at the BIOS now and then (CF card not done)
+
+After patch 0021 (restart through the M6117 watchdog) Restart worked,
+but now and then the AMIBIOS still stopped after "Pri Master: ... CF 2GB".
+The likely cause is timing: a CF card goes on writing from its own cache
+after it reports a write done, and the reset came while it was still busy
+(the last writes of the shutdown's sync and unmount happen just before).
+ata_reboot_prep() (patch 0014) waited at most about 65 ms for the card.
+
+- ata_reboot_prep(): wait for a command still running (2 s at most), send
+  FLUSH CACHE (0xE7) and wait for it (5 s at most; a card without the
+  command answers with an error at once), then the software reset as
+  before, waiting up to 5 s for it, then 50 ms of quiet before the
+  system reset.
+- The waits are counted inb(0x80) cycles (about 1 us each on ISA), as
+  this also runs from the keyboard interrupt (Ctrl+Alt+Del).
+
+diff --git a/elks/arch/i86/drivers/block/ata.c b/elks/arch/i86/drivers/block/ata.c
+--- a/elks/arch/i86/drivers/block/ata.c
++++ b/elks/arch/i86/drivers/block/ata.c
+@@ -398,19 +398,46 @@
+  * turns interrupts back on and drops any 8-bit transfer setting. Only port
+  * I/O and counted loops: it runs from the keyboard interrupt too.
+  */
++/*
++ * SX-ELKS: wait while the drive is busy, at most about n microseconds
++ * (each inb(0x80) is an ISA cycle, about 1 us; less in an emulator).
++ */
++static void ATPROC ata_idle_wait(unsigned long n)
++{
++    while (n-- && (INB(ATA_REG_STATUS) & ATA_STATUS_BSY))
++        inb(0x80);
++}
++
+ void ATPROC ata_reboot_prep(void)
+ {
+     unsigned int n;
+ 
+     if (!ata_ctrl_port)
+         return;
++    /*
++     * SX-ELKS: let the card finish first. A CF card keeps writing from its
++     * own cache after it says a write is done; reset in the middle of that
++     * and it can stay busy past the BIOS's patience, so Restart hung at
++     * "Pri Master: ... CF" now and then. FLUSH CACHE makes it write
++     * everything; a card without the command just answers with an error.
++     */
++    ata_idle_wait(2000000UL);           // a command still going: 2 s at most
++    OUTB(0xA0, ATA_REG_SELECT);         // the master drive
++    for (n = 0; n < 10; n++)
++        inb(0x80);
++    OUTB(0xE7, ATA_REG_CMD);            // FLUSH CACHE
++    for (n = 0; n < 10; n++)            // BSY shows within 400 ns
++        inb(0x80);
++    ata_idle_wait(5000000UL);           // 5 s at most
++
+     outb(0x04, ata_ctrl_port);          // SRST on, nIEN off
+     for (n = 0; n < 5000; n++)          // a few ms
+         inb(0x80);
+     outb(0x00, ata_ctrl_port);          // SRST off, drive interrupts on
+     for (n = 0; n < 5000; n++)
+         inb(0x80);
+-    for (n = 0; n < 0xFFFF && (INB(ATA_REG_STATUS) & ATA_STATUS_BSY); n++)
++    ata_idle_wait(5000000UL);           // its reset done (was 65 ms at most)
++    for (n = 0; n < 50000U; n++)        // and quiet a moment before the reset
+         inb(0x80);
+ }
+ 
