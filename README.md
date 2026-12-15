@@ -371,6 +371,11 @@ the Minuet in G). Double-click a song or press Play (Enter); Stop (Esc);
 Next (N). It goes on to the next song by itself. Double-clicking a `.mid`
 in Files plays it in the open player, or opens one.
 
+The bar under the list shows how far the song has got, and the status line
+its time and length (`0:12 / 0:33`). Click the bar or drag its slider to
+jump forward or back; Left and Right jump 10 seconds. A jump reads the
+song again from the start without sound, so a long song can take a moment.
+
 It has 9 voices, the 16 General MIDI instrument families as FM sounds made
 for it, and a drum kit for MIDI channel 10, so songs sound like an old
 AdLib card, not like the original instruments. `sxmusic -t FILE.mid`
