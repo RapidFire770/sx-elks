@@ -55,7 +55,8 @@ The repo is public. Our own files are GPL v2 (like ELKS).
 | `tools/store-server.py` | LAN server for the Store (port 8386); `--github` pulls the nightly packages, including System Update. Also the Backup app's server: `PUT /backup/NAME.tar` (chunked), `GET /backups.txt` (`name\|KB\|date`), `GET /backups/NAME.tar`; files in `<folder>/backups/`, never overwritten. With `--print` also the print server: `GET /printers.txt` (`name\|1 if default\|`), `PUT /print/NAME?printer=P&copies=N&layout=landscape` (`lp` on Linux/macOS, PowerShell `Out-Printer` / `PrintTo` on Windows). |
 | `tools/elks-remote.py` | Runs commands on / copies files to a networked SX-ELKS machine over telnet + FTP. |
 | `tests/qemu-harness.py` | Boots an image headless in QEMU; sends keys, takes screenshots, captures ttyS0. |
-| `tests/ch375/` | A CH375B model for QEMU (`ch375.c`, an ISA device backed by a raw stick image) and `build-qemu.sh`, which builds a QEMU with it. Stock QEMU has no CH375, so this is how the USB driver is tested. |
+| `tests/ch375/` | A CH375B model for QEMU (`ch375.c`, an ISA device backed by a raw stick image) and `build-qemu.sh`, which builds a QEMU with it and with `tests/m6117/`. Stock QEMU has no CH375, so this is how the USB driver is tested. |
+| `tests/m6117/` | The ALi M6117's configuration registers and watchdog for QEMU (`-device m6117`), to test Restart (`patches/elks/0021`). Built by `tests/ch375/build-qemu.sh`. |
 | `.github/workflows/build.yml` | CI: builds both images on every push; on `main` publishes them to the `nightly` release. |
 | `.github/workflows/upstream.yml` | Mondays (and by hand): runs `tools/upstream-check.sh`, keeps one open issue labelled `upstream` with the report, fails when a patch no longer applies. |
 | `work/`, `out/` | Build tree and output. Git-ignored. |
@@ -394,6 +395,13 @@ levels, from fastest to most trusted:
      byte 44 (44.1 kHz, stereo, 16 bit). QEMU's OPL2 detects as an OPL3
      (its status port leaves bits 1-2 clear).
    - QEMU always has an FPU, so the no-387 paths can't be tested there.
+   - Restart through the M6117 watchdog: our QEMU (below) with `-device
+     m6117`; `M6117_TRACE=1` prints the register writes, `M6117_NORESET=1`
+     makes the watchdog do nothing (tests the fallback). Stock QEMU has
+     nothing at ports 0x22/0x23, which tests the non-M6117 path.
+   - Stuck FM notes: run with the adlib device, play a song with
+     `sxmusic`, Shut Down, and look at the WAV's tail: a constant
+     amplitude that never falls to 0 is a held note.
    - USB stick: build our QEMU once with `tests/ch375/build-qemu.sh` (needs
      `libslirp-dev`; about 10 minutes), then run that binary with
      `-L /usr/share/seabios -L /usr/share/qemu -device
@@ -422,15 +430,16 @@ touching boot, kernel, disk, memory or the VGA driver was booted in QEMU;
 | Part | Facts that matter |
 | --- | --- |
 | CPU | 386SX/40 inside an ALi M6117 SoC. Slow: whole-window repaints and per-row scrolling are visible. |
+| Chipset | ALi M6117 configuration registers: index port 0x22, data 0x23, unlocked by 0xC5 at index 0x13 (0x00 locks). Watchdog: count of 30.5 us ticks in 0x39-0x3B, 0x37 bit 6 runs it, 0x38 bits 7-4 = 1101 makes its time out a system reset (M6117D data sheet, 4.10). Other bits of 0x37/0x38 are other functions: keep them. |
 | FPU | 387SX installed and working. The kernel shares it between programs (`patches/elks/0016`, eager restore in `fpu_switch`). Fractal: ~30 s with the 387, ~490 s in software. |
 | RAM | 16 MB (the maximum). Real mode sees 640 KB conventional; the rest is XMS. |
-| BIOS | AMIBIOS HiFlex 1.16. **Pri Master LBA Mode must be Off** or ELKS fails with `ELKS....3!` (the boot sector uses 16 heads, 63 sectors). With LBA off the BIOS only reaches the first 504 MB, which is why the PM kernel uses the direct CF driver. "Mouse Support" must be Enabled for PS/2. It does not reprogram the PICs on a warm reset, so the kernel puts them back to 0x08/0x70 before rebooting (`patches/elks/0018`). Its INT 43h font is 8x8; the PM kernel takes the 8x16 font via INT 10h 1130h. |
+| BIOS | AMIBIOS HiFlex 1.16. **Pri Master LBA Mode must be Off** or ELKS fails with `ELKS....3!` (the boot sector uses 16 heads, 63 sectors). With LBA off the BIOS only reaches the first 504 MB, which is why the PM kernel uses the direct CF driver. "Mouse Support" must be Enabled for PS/2. It does not reprogram the PICs on a warm reset, so the kernel puts them back to 0x08/0x70 before rebooting (`patches/elks/0018`). A reset through the keyboard controller resets only the CPU; every other chip (CF card, FM chip, USB chip) keeps its state, and the BIOS can stop after "Pri Master: ... CF 2GB". The PM kernel restarts through the M6117's watchdog instead (`patches/elks/0021`), a full system reset. Its INT 43h font is 8x8; the PM kernel takes the 8x16 font via INT 10h 1130h. |
 | Video | Cirrus GD542x (512 KB or 2 MB depending on the unit). Nano-X uses plain VGA 640x480x16. |
 | Disk | CF card on IDE, a 2 GB card. |
 | Network | RTL8019AS (NE2000) at **IRQ 9, port 0x300**, 8-bit bus, 8 KB ring. `ne0=9,0x300,,0x80` and `net=ne0` are on by default; DHCP. Telnet + FTP, no ssh. Its first MAC bytes are `52:54:4c`. |
 | Mouse | Touchpad = serial mouse on **COM2 (`/dev/ttyS1`, IRQ 3)**, sends small ±1 deltas. Separate PS/2 mouse port (IRQ 12, `/dev/psaux`). Both read at once by default (`setmouse both|touchpad|ps2`). |
 | Keyboard | The Windows key sends the same scancode as Up, so **Ctrl+Esc** is the Start menu shortcut. |
-| Sound | OPL3 FM (AdLib compatible, port **0x388**) and Covox on LPT (port 278h). No Sound Blaster. Programs write the chip's ports directly (`sxopl.h`), in OPL2 mode; a note set to fade by itself needs no key-off, so nothing waits. |
+| Sound | OPL3 FM (AdLib compatible, port **0x388**) and Covox on LPT (port 278h). No Sound Blaster. Programs write the chip's ports directly (`sxopl.h`), in OPL2 mode; a note set to fade by itself needs no key-off, so nothing waits. The chip keeps its instruments and holds a sustained note until key-off, through a restart too: a program that plays held notes must key them off however it ends (signals including SIGHUP, and `atexit` for the Nano-X library's `exit`), and one that plays on channels another program used must load its own instrument first (`sxopl.h` does, every note). `/bin/shutdown` runs `sxsound off`. |
 | USB | CH375B USB host chip at **port 0x260** (data at 0x260, command at 0x261; bit 7 of 0x261 is its interrupt line, read by polling, no IRQ). The laptop's DOS uses `DEVICE=C:\XTUSB.SYS @260 %2` (`%2` = I/O delay). Kernel driver `ch375.c` (`patches/elks/0020`, PM image only, `CONFIG_BLK_DEV_CH375`): block major 8, `/dev/usba` = whole stick, `usba1`-`usba4` = partitions from a GPT or MBR table; polled, one 512-byte sector per command; the stick is (re)started on each first open, so it can be swapped while unmounted. `usbinfo` talks to the chip directly. Josh's stick is GPT with one FAT32 partition. |
 | Other | COM1 free. The PM kernel's early printk polls COM1, so it sets 9600 baud first (otherwise a ~23 s pause at boot). |
 
@@ -455,10 +464,13 @@ touching boot, kernel, disk, memory or the VGA driver was booted in QEMU;
 - Leaving the desktop (Ctrl+A or Start > Shut Down > Close the desktop)
   ends the login session and init gives a `#` prompt.
 - `shutdown`, `reboot`, `poweroff` are an `overlay/bin/shutdown` wrapper:
-  close Nano-X (so the screen returns to text mode), remove `/tmp/nxsock`,
-  then the real `/lib/shutdown.bin`, which switches init to runlevel 0,
-  sends TERM then KILL to everything, unmounts and turns off or resets
-  (`patches/elks/0017`, `0018`).
+  close Nano-X (so the screen returns to text mode), `sxsound off` (no
+  FM note left on), remove `/tmp/nxsock`, then the real
+  `/lib/shutdown.bin`, which switches init to runlevel 0, sends TERM then
+  KILL to everything, unmounts and turns off or resets (`patches/elks/0017`,
+  `0018`, `0021`). A restart on the PM kernel is a full system reset through
+  the M6117 watchdog (the BIOS then counts the memory again); elsewhere,
+  or if it doesn't come within 2 s, the keyboard controller reset.
 - The root is `fsck -a`'d at boot and the cache is synced every 30 s
   (`sync=30`).
 - The MINIX boot sector loads `/linux` by name from the root directory (it

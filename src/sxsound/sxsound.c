@@ -5,6 +5,8 @@
  *   sxsound NAME       play one of the desktop sounds (start, ding,
  *                      question, error, stop), even when they are off
  *   sxsound list       the names
+ *   sxsound off        let go of every note (/bin/shutdown does this, so
+ *                      no note rings on through Shut Down and Restart)
  *
  * The sounds and the chip code are in ../sxdesk/sxopl.h, shared with the
  * desktop. Exit status 1 when there is no chip.
@@ -28,6 +30,10 @@ int main(int ac, char **av)
 		printf("No FM sound chip found at port 0x%x.\n", OPL_PORT);
 		return 1;
 	}
+	if (ac > 1 && !strcmp(av[1], "off")) {
+		opl_start();		/* all keys off */
+		return 0;
+	}
 	if (ac > 1) {
 		snd_play_always(av[1]);
 		return 0;
@@ -36,6 +42,7 @@ int main(int ac, char **av)
 	       kind == 3 ? "OPL3 (AdLib compatible)" : "OPL2 (AdLib)");
 	printf("Desktop sounds are %s (%s).\n", snd_on() ? "on" : "off", SOUND_FILE);
 	opl_start();
+	opl_setup();
 	opl_note(60);			/* C major chord */
 	opl_note(64);
 	opl_note(67);

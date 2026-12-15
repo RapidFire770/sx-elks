@@ -574,6 +574,18 @@ static long song_ms(void)
 	return now_ms() - start_ms;
 }
 
+/*
+ * However the player ends, its notes must stop: the chip holds a note
+ * until it is told to let go, through Shut Down and Restart too. exit()
+ * comes from the Nano-X library when the server goes (Shut Down closes
+ * it first), so this runs from atexit() as well as from the signals.
+ */
+static void quiet(void)
+{
+	if (opl_ready > 0)
+		all_off();
+}
+
 /* ---------- text mode ---------- */
 
 static void quit_sig(int sig)
@@ -600,6 +612,8 @@ static int text_play(const char *path)
 	}
 	signal(SIGINT, quit_sig);
 	signal(SIGTERM, quit_sig);
+	signal(SIGHUP, quit_sig);	/* the desktop that started it has gone */
+	atexit(quiet);
 	printf("Playing %s (%d tracks). Ctrl+C stops it.\n", path, ntrk);
 	midi_reset();
 	start_ms = now_ms();
@@ -1126,6 +1140,7 @@ int main(int argc, char **argv)
 	signal(SIGUSR1, req_sig);
 	signal(SIGTERM, end_sig);
 	signal(SIGHUP, end_sig);
+	atexit(quiet);
 	fd = open(PID_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd >= 0) {
 		snprintf(buf, sizeof(buf), "%d", getpid());

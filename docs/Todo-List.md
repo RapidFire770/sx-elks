@@ -7,7 +7,10 @@
     - Done 2026-12-13 (PR 38): the Terminal now handles colours like the text console (it ignored the "reset colours" codes). Big Clock is readable in QEMU and in all three Terminal looks; confirmed by Josh on the laptop with Big Clock and other programs.
 - [x] Calculator application does not accept keyboard input.
     - Done 2026-12-13 (PR 38): digits, . + - * / (keypad too), Enter or =, Backspace, Esc/Delete/C to clear. Checked in QEMU and confirmed by Josh on the laptop.
-
+- [ ] Sounds when going down for a shutdown or reboot can get stuck playing on a note until the system shuts off and gets powered off.
+    - In progress 2026-12-15 (PR 51): the Music Player held its notes when it was closed by Shut Down (seen in QEMU on the nightly: a note rang on to the end). It now lets them go however it ends, Shut Down stops any note left, and the desktop sounds use their own instrument again after the Music Player. Silent after Shut Down in QEMU. Josh: please try Shut Down and Restart while a song plays.
+- [ ] Reboot has broken at some point again after updates and gets stuck at that BIOS screen again (AMIBIOS, after "Pri Master: 20121107 CF 2GB").
+    - In progress 2026-12-15 (PR 51): Restart now resets the whole laptop through the M6117 chipset's watchdog (like switching it off and on) instead of only the processor, which left the other chips as they were. Checked in QEMU with a stand-in for the chipset, and that it falls back to the old way without one. Josh: please try Restart a few times on the laptop.
 
 ## Features and Software:
 ### OS
@@ -48,6 +51,16 @@
     - 2026-12-14: on Josh's Pi (Alpine) the Print window listed the Brother printer but every print gave "lp: No such file or directory". Most likely cause: CUPS's scheduler (cupsd) isn't running; the printer still shows up because CUPS finds network printers by itself. PR 49: the server now checks for that (and for cups-filters, which text needs), tells the laptop "The PC's printing service (CUPS) isn't running", and prints the commands to fix it. Josh: on the Pi run `lpstat -r`, start cupsd, add cups-filters, then try again.
     - 2026-12-14 evening: cupsd was running; CUPS's log showed the real cause: the Pi can't look up the printer's `.local` network name (Alpine can't), so CUPS couldn't reach it. Adding the printer's IP to `/etc/hosts` on the Pi fixed it (a test page from the Pi printed). PR 50: the server and README now say this when it happens.
     - Done 2026-12-14 (PR 48, 49, 50): Josh printed from the laptop on his Brother printer through the store server on the Pi, from the Text Editor (File > Print...) and from Files (right-click > Print...).
+
+### Needed before new software
+- [ ] Update all button in the software store if there are multiple updates available.
+- [ ] Button to delete a backup from the server or USB from the backup application.
+- [ ] To be able to scroll left and right in the text editor if the text leaves the screen.
+- [ ] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
+- [ ] Right clicking in the start menu to add icons to desktop.
+- [ ] Maximize button should work for the software store.
+- [ ] File manager ability to select multiple files to copy, move, delete and to create and extract tar files.
+- [ ] Ability to overwrite an existing file of the same name when copying or moving. Should pop up and ask the user if they want to overwrite the existing file.
 
 ### Software Store - New Software
 - [ ] Office (Word Processor, Spread Sheets)
