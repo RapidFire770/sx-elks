@@ -194,6 +194,11 @@ hardware facts, pitfalls and the project's rules.
   Colours work the way the ELKS text console does them, so text programs
   such as Big Clock (`ttyclock`) look the same as at the `#` prompt
   (`patches/microwindows/0022`).
+- Text Editor (`nxedit`): lines longer than the window scroll sideways.
+  The view follows the cursor (it jumps 8 columns at a time, since each
+  move redraws the text), and the scroll bar under the text moves it with
+  the mouse: arrows, a click beside the slider for a page, or drag the
+  slider (`patches/microwindows/0025`).
 - Calculator (`nxcalc`): click the buttons or type: digits, `.`, `+ - * /`
   (also on the keypad), Enter or `=` for the result, Backspace to rub out a
   digit, Esc, Delete or `C` to clear.
@@ -408,6 +413,10 @@ one the Store uses.
   that backup back where it was, with the date it had. Files with the same
   name are replaced; other files are left alone. Restart afterwards so the
   desktop and the boot setup use the restored settings.
+- Delete... (or the Delete key on a backup) asks first, then takes the
+  backup out of the list. On the server it is moved to
+  `store/backups/deleted/`, so a slip can still be undone on the PC (empty
+  that folder by hand); on a USB stick the file is removed.
 - A backup is a plain tar file, so you can open it on the PC too
   (`tar -tvf store/backups/261214-0031.tar`).
 - Restore only writes into `/etc`, `/bootopts`, `/root` and `/data`, so a
