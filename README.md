@@ -156,10 +156,16 @@ hardware facts, pitfalls and the project's rules.
   place, a text file in the Text Editor, a `.jpg` in the Image Viewer, a
   `.sh` script or a text-mode program in a Terminal, an `nx`/`sx` program
   directly. Right-click a file for Open, Open with Text Editor, Cut, Copy,
-  Delete, Rename and Properties (a `.tar` package: Install Program);
+  Delete, Rename, Make Tar File... and Properties (a `.tar` package:
+  Install Program; any other `.tar`: Extract Here, or double-click it);
   right-click empty space for Paste, New
   Folder, New Text File, Open Terminal Here and Refresh. Copy and Move work
-  on whole folders. View > Two Panes (off at first, remembered in
+  on whole folders. Select several by dragging over them, clicking their
+  icons, Space (marks one and moves down) or Edit > Select All; Esc or a
+  plain click clears the marks. Cut, Copy, Paste, Delete, Make Tar File
+  and Copy/Move to Other Pane then work on all of them, and Paste works in
+  another Files window too. When a name is already there, Files asks:
+  Yes, Yes to All, No or Cancel. View > Two Panes (off at first, remembered in
   `/etc/sxfiles.panes`) shows two folders side by side, with Copy/Move to
   Other Pane; Tab switches panes. View > Set as Home Folder makes the
   folder shown the one Files opens in (for example `/data`; kept in
@@ -224,7 +230,9 @@ desktop, `nxdsktop`, is still on the card.
 - Ctrl+Alt+Del restarts the computer with either Delete key, on the protected mode
   kernel too.
 - Restart (and `reboot`, Ctrl+Alt+Del) resets the whole laptop, the way turning it
-  off and on does, so the BIOS always starts cleanly.
+  off and on does, so the BIOS always starts cleanly. Its last line on the
+  screen says how: "Restarting through the chipset's watchdog.", or why it
+  uses the keyboard controller instead.
 - No sound is left playing through Shut Down or Restart, even if the Music
   Player was playing.
 - The touchpad (COM2) and an external PS/2 mouse work at the same time.

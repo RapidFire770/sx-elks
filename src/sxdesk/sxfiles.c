@@ -8,13 +8,15 @@
  *
  * Mouse: click selects, double-click opens (a folder opens in place, a
  * text file in the Text Editor, a .jpg in the Image Viewer, a .mid in the
- * Music Player if it is installed, a program runs). Right-click a file, a folder, the empty part of the list or a
- * tab for a menu. A .tar package installs with sxpkg (in a Terminal).
+ * Music Player if it is installed, a program runs). Right-click a file,
+ * a folder, the empty part of the list or a tab for a menu. A .tar
+ * package installs with sxpkg (in a Terminal).
  * The wheel scrolls. Click a tab to switch, "+" for a new tab.
  *
  * Keys: Up/Down/PgUp/PgDn/Home/End move, Enter opens, Backspace goes up,
  * Delete deletes, F2 renames, F5 refreshes, Tab switches panes,
  * Ctrl+C/X/V copy, cut and paste, Ctrl+T new tab, Ctrl+W close tab,
+ * Space marks the file and moves on, Esc clears the marks,
  * Ctrl+L (or a click on the path) goes to a folder you type, a letter
  * jumps to the next name starting with it. (The ELKS keyboard driver has
  * no F-keys or PgUp/PgDn; those are in the menus too.)
@@ -24,6 +26,11 @@
  * /etc/sxfiles.home); View > Home Folder goes back to it.
  *
  * Copy and Move work on files and whole folders. Delete asks first.
+ * Several can be selected (drag over the rows, click the icons, Space,
+ * Edit > Select All) for Cut, Copy, Paste, Delete and the other pane. A
+ * name that is already where they go asks: Yes, Yes to All, No, Cancel.
+ * File > Make Tar File... packs the selection with /bin/tar; a .tar that
+ * is not a program package unpacks (double-click or Extract Here).
  *
  *   sxfiles [folder]
  *   sxfiles Trash          the Trash (the desktop's Trash icon)
@@ -39,6 +46,7 @@
 #include <time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include "nano-X.h"
 #include "fileicons.h"
 
@@ -84,6 +92,7 @@ struct ent {
 	long size;
 	unsigned short mode;
 	unsigned char cut;		/* name too long, shown cut short */
+	unsigned char mark;		/* one of several selected */
 	unsigned short tref;		/* in the Trash: folder (bit 14) and number */
 };
 
@@ -91,6 +100,7 @@ struct pane {
 	char path[PATHLEN];
 	struct ent *e;
 	int n, sel, top;
+	int nmark;			/* entries marked: 0 = just sel */
 	int full;			/* more than MAXENT: some not shown */
 	int x, w;			/* on screen */
 };
@@ -117,9 +127,13 @@ static GR_GC_ID gc, gcb;
 #include "sxusb.h"
 static int font_h = 13;
 
-/* the file clipboard: a path, and whether it was cut */
-static char clip[PATHLEN];
-static int clip_cut;
+/* tar_is_pkg's last answer (reading the file again for every menu
+   redraw is slow); load() forgets it */
+static char pkg_path[PATHLEN];
+static int pkg_is;
+
+/* dragging over rows marks them: the pane and the row it started on */
+static int mark_pane = -1, mark_from, mark_to;
 
 /* double-click */
 static GR_TIMEOUT last_time;
@@ -334,6 +348,9 @@ static void load(int p)
 	pp->e = ents[p];
 	pp->n = 0;
 	pp->full = 0;
+	pp->nmark = 0;
+	memset(ents[p], 0, sizeof(ents[p]));	/* no marks left over */
+	pkg_path[0] = '\0';
 	if (pp->path[0] != '/') {	/* the Trash */
 		load_trash(p);
 		return;
@@ -485,14 +502,20 @@ static void draw_row(int p, int i)
 	if (i >= pp->n)
 		return;
 	e = &pp->e[i];
-	on = i == pp->sel;
+	on = pp->nmark ? e->mark : i == pp->sel;
 	draw_art(x + 3, y, icon_for(e));
-	if (on) {
+	if (on || (pp->nmark && i == pp->sel)) {
 		int tw = text_width(e->name) + 4;
 
 		if (tw > nw + 4)
 			tw = nw + 4;
-		fill(win, (p == act || !two) ? C_NAVY : C_DKGRAY, x + 22, y + 1, tw, ROW_H - 2);
+		if (on)
+			fill(win, (p == act || !two) ? C_NAVY : C_DKGRAY, x + 22, y + 1, tw,
+			     ROW_H - 2);
+		else {		/* several marked: the cursor is a frame */
+			GrSetGCForeground(gc, C_DKGRAY);
+			GrRect(win, gc, x + 22, y + 1, tw, ROW_H - 2);
+		}
 	}
 	text_fit(win, on ? C_WHITE : C_BLACK, x + 24, y + (ROW_H - font_h) / 2, e->name, nw);
 	size_text(sz, e);
@@ -665,6 +688,9 @@ static void draw_status(void)
 	sunken(win, 2, y + 1, win_w - 4, STAT_H - 2);
 	if (status_msg[0])
 		strcpy(buf, status_msg);
+	else if (pp->nmark > 1)
+		snprintf(buf, sizeof(buf), "%d items%s    %d selected", files,
+		         pp->full ? " shown" : "", pp->nmark);
 	else if (pp->sel >= 0 && pp->sel < pp->n && strcmp(pp->e[pp->sel].name, "..")) {
 		char sz[16];
 
@@ -944,6 +970,93 @@ static void select_row(int p, int i)
 	draw_status();
 }
 
+/*
+ * Several selected: entries carry a mark. The ELKS keyboard gives no
+ * Ctrl or Shift state, so marks are made by dragging over rows, by a
+ * click on a file's icon (it toggles), with Space (toggles and moves
+ * down) or Edit > Select All. A plain click, or Esc, clears them; arrow
+ * keys only move the cursor (a frame then) so Space can mark more.
+ */
+static int can_mark(struct pane *pp, int i)
+{
+	return i >= 0 && i < pp->n && strcmp(pp->e[i].name, "..") && !pp->e[i].cut &&
+	       pp->path[0] == '/';	/* not in the Trash view */
+}
+
+static void unmark(int p)
+{
+	struct pane *pp = &panes[p];
+	int i;
+
+	if (!pp->nmark)
+		return;
+	pp->nmark = 0;
+	for (i = 0; i < pp->n; i++)
+		if (pp->e[i].mark) {
+			pp->e[i].mark = 0;
+			draw_row(p, i);
+		}
+	draw_row(p, pp->sel);
+	draw_status();
+}
+
+static void mark_toggle(int p, int i)
+{
+	struct pane *pp = &panes[p];
+	int old = pp->sel;
+
+	if (!can_mark(pp, i))
+		return;
+	if (!pp->nmark && old != i && can_mark(pp, old)) {
+		pp->e[old].mark = 1;	/* the one selected so far stays */
+		pp->nmark = 1;
+	}
+	pp->e[i].mark = !pp->e[i].mark;
+	pp->nmark += pp->e[i].mark ? 1 : -1;
+	pp->sel = i;
+	status_msg[0] = '\0';
+	draw_row(p, old);
+	draw_row(p, i);
+	draw_status();
+}
+
+/* mark rows a to b (a drag), and only those; the cursor goes to b */
+static void mark_range(int p, int a, int b)
+{
+	struct pane *pp = &panes[p];
+	int i, m, lo = a < b ? a : b, hi = a < b ? b : a, old = pp->sel, was = pp->nmark;
+
+	pp->nmark = 0;
+	for (i = lo; i <= hi; i++)
+		pp->nmark += can_mark(pp, i);
+	pp->sel = b;
+	for (i = 0; i < pp->n; i++) {
+		m = i >= lo && i <= hi && can_mark(pp, i);
+		if (m != pp->e[i].mark || (!was != !pp->nmark)) {
+			pp->e[i].mark = m;
+			draw_row(p, i);
+		}
+	}
+	draw_row(p, old);
+	draw_row(p, b);
+	draw_status();
+}
+
+static void mark_all(int p)
+{
+	struct pane *pp = &panes[p];
+	int i;
+
+	pp->nmark = 0;
+	for (i = 0; i < pp->n; i++) {
+		pp->e[i].mark = can_mark(pp, i);
+		pp->nmark += pp->e[i].mark;
+	}
+	status_msg[0] = '\0';
+	draw_pane(p);
+	draw_status();
+}
+
 /* ---------- running programs ---------- */
 
 static void run(const char *prog, const char *arg)
@@ -978,6 +1091,9 @@ static int looks_text(const char *path)
 }
 
 static void message(const char *title, const char *msg);
+static int tar_is_pkg(const char *path);
+static void extract_ask(int always);
+static char dlg_target[PATHLEN];	/* what Rename/Delete work on */
 
 static void open_entry(int p, int i, int with_editor)
 {
@@ -1020,6 +1136,11 @@ static void open_entry(int p, int i, int with_editor)
 		return;
 	}
 	if (dot && (!strcmp(dot, ".tar") || !strcmp(dot, ".TAR"))) {
+		if (!tar_is_pkg(path)) {	/* plain files: unpack them here */
+			strcpy(dlg_target, path);
+			extract_ask(1);
+			return;
+		}
 		/* a program package: sxpkg asks, then installs it on /data */
 		snprintf(cmd, sizeof(cmd), "sxpkg install \"%s\"", path);
 		run("nxterm", cmd);
@@ -1053,9 +1174,9 @@ static void open_entry(int p, int i, int with_editor)
  * D_INPUT asks for a name (Rename, New Folder), D_ASK is Yes/No (Delete),
  * D_MSG and D_PROPS just show text with OK.
  */
-enum { D_NONE, D_INPUT, D_ASK, D_MSG, D_PROPS };
+enum { D_NONE, D_INPUT, D_ASK, D_MSG, D_PROPS, D_REPLACE };
 enum { DO_NONE, DO_RENAME, DO_MKDIR, DO_DELETE, DO_NEWFILE, DO_GOTO,
-       DO_PURGE, DO_EMPTY };
+       DO_PURGE, DO_EMPTY, DO_DELMANY, DO_MKTAR, DO_MKTAR2, DO_EXTRACT };
 static int dlg_trash = -1;		/* Delete: the trash folder, -1 for good */
 static int dlg_kind, dlg_do;
 static char dlg_title[32];
@@ -1064,13 +1185,14 @@ static char dlg_in[PATHLEN];		/* the name (or path) typed */
 static struct field dlg_f;		/* the text box editing dlg_in */
 static int dlg_fy;			/* where the text box is */
 static int dlg_w, dlg_h;
-static char dlg_target[PATHLEN];	/* what Rename/Delete work on */
 
-#define DLG_BTN_W	70
+#define DLG_BTN_W	(dlg_kind == D_REPLACE ? 76 : 70)
 #define DLG_BTN_H	22
 
 static int dlg_buttons(void)
 {
+	if (dlg_kind == D_REPLACE)
+		return 4;		/* Yes, Yes to All, No, Cancel */
 	return (dlg_kind == D_INPUT || dlg_kind == D_ASK) ? 2 : 1;
 }
 
@@ -1085,7 +1207,8 @@ static int dlg_btn_x(int k)
 static void dlg_draw(void)
 {
 	int i, y, k;
-	static const char *const lbl[2][2] = { { "OK", "Cancel" }, { "Yes", "No" } };
+	static const char *const lbl[3][4] = { { "OK", "Cancel" }, { "Yes", "No" },
+		{ "Yes", "Yes to All", "No", "Cancel" } };
 
 	fill(dlg, C_FACE, 0, 0, dlg_w, dlg_h);
 	raised(dlg, 0, 0, dlg_w, dlg_h);
@@ -1105,7 +1228,7 @@ static void dlg_draw(void)
 	}
 	for (k = 0; k < dlg_buttons(); k++) {
 		int x = dlg_btn_x(k);
-		const char *s = lbl[dlg_kind == D_ASK][k];
+		const char *s = lbl[dlg_kind == D_REPLACE ? 2 : dlg_kind == D_ASK][k];
 
 		box3d(dlg, x - 1, dlg_h - 34, DLG_BTN_W + 2, DLG_BTN_H + 2, C_BLACK, C_BLACK);
 		raised(dlg, x, dlg_h - 33, DLG_BTN_W, DLG_BTN_H);
@@ -1128,7 +1251,7 @@ static void dlg_open(int kind, int what, const char *title)
 	for (i = 0; i < 4; i++)
 		if (dlg_text[i][0])
 			lines++;
-	dlg_w = what == DO_GOTO ? 380 : 300;
+	dlg_w = what == DO_GOTO || kind == D_REPLACE ? 380 : 300;
 	if (dlg_w > win_w - 8)
 		dlg_w = win_w - 8;
 	dlg_h = 30 + lines * (font_h + 4) + (kind == D_INPUT ? 28 : 4) + 40;
@@ -1140,7 +1263,7 @@ static void dlg_open(int kind, int what, const char *title)
 	GrMapWindow(dlg);
 	GrRaiseWindow(dlg);
 	GrFlush();
-	if (kind == D_ASK)		/* Delete? */
+	if (kind == D_ASK || kind == D_REPLACE)	/* Delete? Replace? */
 		snd_play("question");
 	else if (kind == D_MSG)		/* something went wrong */
 		snd_play("error");
@@ -1164,8 +1287,27 @@ static void message(const char *title, const char *msg)
 
 static void dlg_done(int yes);
 
+static void job_answer(int k);
+
 static void dlg_key(int ch)
 {
+	if (dlg_kind == D_REPLACE) {
+		int k = -1;
+
+		if (ch == MWKEY_ENTER || ch == '\r' || ch == '\n' || ch == 'y' || ch == 'Y')
+			k = 0;
+		else if (ch == 'a' || ch == 'A')
+			k = 1;
+		else if (ch == 'n' || ch == 'N')
+			k = 2;
+		else if (ch == MWKEY_ESCAPE || ch == 27)
+			k = 3;
+		if (k >= 0) {
+			dlg_close();
+			job_answer(k);
+		}
+		return;
+	}
 	if (ch == MWKEY_ENTER || ch == '\r' || ch == '\n') {
 		dlg_done(1);
 		return;
@@ -1205,8 +1347,14 @@ static void dlg_button(int x, int y)
 	if (y < dlg_h - 34 || y >= dlg_h - 34 + DLG_BTN_H + 2)
 		return;
 	for (k = 0; k < dlg_buttons(); k++)
-		if (x >= dlg_btn_x(k) && x < dlg_btn_x(k) + DLG_BTN_W)
-			dlg_done(k == 0);
+		if (x >= dlg_btn_x(k) && x < dlg_btn_x(k) + DLG_BTN_W) {
+			if (dlg_kind == D_REPLACE) {
+				dlg_close();
+				job_answer(k);
+			} else
+				dlg_done(k == 0);
+			return;
+		}
 }
 
 /* ---------- file operations ---------- */
@@ -1582,47 +1730,6 @@ static void busy(const char *what)
 	GrFlush();
 }
 
-/* copy or move "from" into the folder "dir" */
-static void transfer(const char *from, const char *dir, int move)
-{
-	char to[PATHLEN];
-	struct stat st;
-	int r;
-
-	op_err[0] = '\0';
-	if (join(to, dir, base(from)) < 0) {
-		message("Files", "The path is too long.");
-		return;
-	}
-	if (!strcmp(from, to)) {
-		message("Files", "The file is already in this folder.");
-		return;
-	}
-	/* a folder can't go into itself */
-	if (!strncmp(to, from, strlen(from)) && to[strlen(from)] == '/') {
-		message("Files", "A folder can't go inside itself.");
-		return;
-	}
-	if (stat(to, &st) == 0) {
-		snprintf(dlg_text[0], sizeof(dlg_text[0]), "%s is already in", base(from));
-		snprintf(dlg_text[1], sizeof(dlg_text[1]), "%s", dir);
-		dlg_open(D_MSG, DO_NONE, "Files");
-		return;
-	}
-	busy(move ? "Moving..." : "Copying...");
-	if (move && rename(from, to) == 0)
-		r = 0;
-	else {
-		r = copy_tree(from, to, 0);
-		if (r == 0 && move)
-			r = delete_tree(from, 0);
-	}
-	status_msg[0] = '\0';
-	refresh();
-	if (r < 0)
-		message("Files", op_err[0] ? op_err : "That didn't work.");
-}
-
 /* ---------- commands ---------- */
 
 enum {
@@ -1630,21 +1737,523 @@ enum {
 	C_PROPS, C_MKDIR, C_NEWFILE, C_REFRESH, C_TERM, C_COPYOTHER, C_MOVEOTHER,
 	C_NEWTAB, C_CLOSETAB, C_TWO, C_GOTO, C_INSTALL, C_CLOSE,
 	C_TRASH, C_RESTORE, C_PURGE, C_EMPTY, C_HOME, C_SETHOME, C_USB, C_EJECT,
-	C_SEP
+	C_SELALL, C_MKTAR, C_EXTRACT, C_SEP
 };
 
-/* the path of the selected entry; -1 if none (or "..") */
+/* the one selected entry; -1 if none, several, or ".." */
+static int sel_index(void)
+{
+	struct pane *pp = &panes[act];
+	int i;
+
+	if (pp->nmark > 1)
+		return -1;
+	if (pp->nmark == 1) {
+		for (i = 0; i < pp->n; i++)
+			if (pp->e[i].mark)
+				return i;
+	}
+	return pp->sel >= 0 && pp->sel < pp->n ? pp->sel : -1;
+}
+
+/* the path of the selected entry; -1 if none (or "..", or several) */
 static int sel_path(char *out)
 {
 	struct pane *pp = &panes[act];
 	struct ent *e;
+	int i = sel_index();
 
-	if (pp->sel < 0 || pp->sel >= pp->n || pp->path[0] != '/')
+	if (i < 0 || pp->path[0] != '/')
 		return -1;		/* nothing, or in the Trash */
-	e = &pp->e[pp->sel];
+	e = &pp->e[i];
 	if (!strcmp(e->name, "..") || e->cut)
 		return -1;
 	return join(out, pp->path, e->name);
+}
+
+/* ---------- copy, move and delete several at once ---------- */
+
+/*
+ * The file clipboard is a file in /tmp, so Cut in one Files window and
+ * Paste in another works: line 1 "copy" or "cut", line 2 the folder, then
+ * one name per line. A copy, move or delete of several runs as a job:
+ * its names go in a file of its own, read one line at a time, so even a
+ * folder of 256 files needs no memory. A name that is already where it
+ * goes stops the job with a question (Yes, Yes to All, No, Cancel); the
+ * answer carries on from that name.
+ */
+#define CLIP_FILE	"/tmp/sxfiles.clp"
+#define ERR_FILE	"/tmp/sxfiles.err"
+
+enum { J_PASTE = -1, J_COPY, J_MOVE, J_TRASH, J_DELETE };
+static struct {
+	int on, op, all, replace, done, trash;
+	long pos;			/* where the next name starts */
+	char from[PATHLEN], to[PATHLEN];
+	char name[NAMELEN + 2];		/* the one a question is about */
+} job;
+
+static void job_file(char *out)
+{
+	sprintf(out, "/tmp/sxf%u.job", (unsigned)getpid());
+}
+
+/* read the line at *pos into out (no newline); -1 at the end */
+static int line_at(int fd, long *pos, char *out, int max)
+{
+	char buf[PATHLEN + 2];
+	int n, i;
+
+	if (lseek(fd, *pos, SEEK_SET) < 0)
+		return -1;
+	n = read(fd, buf, sizeof(buf) - 1);
+	if (n <= 0)
+		return -1;
+	for (i = 0; i < n && buf[i] != '\n'; i++)
+		;
+	*pos += i + (i < n);
+	if (i >= max)
+		i = max - 1;
+	memcpy(out, buf, i);
+	out[i] = '\0';
+	return 0;
+}
+
+/* how many are selected: the marked ones, or the one under the cursor */
+static int sel_count(int p)
+{
+	struct pane *pp = &panes[p];
+
+	if (pp->nmark)
+		return pp->nmark;
+	return can_mark(pp, pp->sel);
+}
+
+/* write the selected names to fd, one a line */
+static void write_sel(int fd, int p)
+{
+	struct pane *pp = &panes[p];
+	int i;
+
+	for (i = 0; i < pp->n; i++)
+		if (pp->nmark ? pp->e[i].mark : (i == pp->sel && can_mark(pp, i))) {
+			write(fd, pp->e[i].name, strlen(pp->e[i].name));
+			write(fd, "\n", 1);
+		}
+}
+
+/* is something on the clipboard */
+static int clip_full(void)
+{
+	return access(CLIP_FILE, F_OK) == 0;
+}
+
+static void clip_set(int cut)
+{
+	struct pane *pp = &panes[act];
+	int fd, n = sel_count(act);
+
+	if (!n || pp->path[0] != '/')
+		return;
+	fd = open(CLIP_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return;
+	write(fd, cut ? "cut\n" : "copy\n", cut ? 4 : 5);
+	write(fd, pp->path, strlen(pp->path));
+	write(fd, "\n", 1);
+	write_sel(fd, act);
+	close(fd);
+	if (n == 1 && sel_index() >= 0)
+		snprintf(status_msg, sizeof(status_msg), "%s %s - Paste puts it in a folder",
+		         cut ? "Cut" : "Copied", pp->e[sel_index()].name);
+	else
+		snprintf(status_msg, sizeof(status_msg), "%s %d items - Paste puts them in a folder",
+		         cut ? "Cut" : "Copied", n);
+	draw_status();
+}
+
+static void job_run(void);
+
+/* start a job on the selection, or (J_PASTE) on the clipboard */
+static void job_start(int op, const char *to, int trash)
+{
+	char jf[24], line[PATHLEN];
+	long pos = 0;
+	int fd, in;
+
+	job_file(jf);
+	fd = open(jf, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0) {
+		message("Files", "Can't write to /tmp.");
+		return;
+	}
+	memset(&job, 0, sizeof(job));
+	job.op = op;
+	job.trash = trash;
+	if (to)
+		strcpy(job.to, to);
+	if (op == J_PASTE) {
+		in = open(CLIP_FILE, O_RDONLY);
+		if (in < 0 || line_at(in, &pos, line, sizeof(line)) < 0 ||
+		    line_at(in, &pos, job.from, PATHLEN) < 0) {
+			if (in >= 0)
+				close(in);
+			close(fd);
+			return;
+		}
+		job.op = line[0] == 'c' && line[1] == 'u' ? J_MOVE : J_COPY;
+		while (line_at(in, &pos, line, sizeof(line)) == 0) {
+			write(fd, line, strlen(line));
+			write(fd, "\n", 1);
+		}
+		close(in);
+	} else {
+		strcpy(job.from, panes[act].path);
+		write_sel(fd, act);
+	}
+	close(fd);
+	job.on = 1;
+	job_run();
+}
+
+static void job_end(void)
+{
+	char jf[24];
+	int op = job.op, done = job.done;
+
+	job_file(jf);
+	unlink(jf);
+	job.on = 0;
+	status_msg[0] = '\0';
+	/* what was cut has gone from where it was: nothing left to paste */
+	if (op == J_MOVE && clip_full()) {
+		int fd = open(CLIP_FILE, O_RDONLY);
+		char w[4];
+
+		if (fd >= 0 && read(fd, w, 3) == 3 && !memcmp(w, "cut", 3))
+			unlink(CLIP_FILE);
+		if (fd >= 0)
+			close(fd);
+	}
+	refresh();
+	if (op_err[0])
+		message("Files", op_err);
+	else if (done > 1) {
+		snprintf(status_msg, sizeof(status_msg), "%s %d items",
+		         op == J_COPY ? "Copied" : op == J_MOVE ? "Moved" :
+		         op == J_TRASH ? "Moved to the Trash:" : "Deleted", done);
+		draw_status();
+	}
+}
+
+/* the question: is it all right to replace what is there */
+static void ask_replace(const char *dst)
+{
+	struct stat st;
+	int dir = stat(dst, &st) == 0 && S_ISDIR(st.st_mode);
+
+	memset(dlg_text, 0, sizeof(dlg_text));
+	snprintf(dlg_text[0], sizeof(dlg_text[0]), "There is already a %s named",
+	         dir ? "folder" : "file");
+	snprintf(dlg_text[1], sizeof(dlg_text[1]), "%s in %s.", job.name, job.to);
+	snprintf(dlg_text[2], sizeof(dlg_text[2]), "Replace it%s?",
+	         dir ? " and everything in it" : "");
+	dlg_open(D_REPLACE, DO_NONE, job.op == J_MOVE ? "Move" : "Copy");
+}
+
+/* one copy or move; 1 = stopped for a question */
+static int job_one(const char *src, const char *dst)
+{
+	struct stat st;
+	int n = strlen(src), r;
+
+	if (lstat(src, &st) < 0)
+		return 0;		/* gone since it was cut or copied */
+	if (!strcmp(src, dst)) {
+		snprintf(op_err, sizeof(op_err), "%s is already in this folder.", job.name);
+		return -1;
+	}
+	if (!strncmp(dst, src, n) && dst[n] == '/') {
+		strcpy(op_err, "A folder can't go inside itself.");
+		return -1;
+	}
+	if (lstat(dst, &st) == 0) {
+		n = strlen(dst);
+		if (!strncmp(src, dst, n) && src[n] == '/') {
+			snprintf(op_err, sizeof(op_err), "Can't replace %s with something in it.",
+			         job.name);
+			return -1;
+		}
+		if (!job.all && !job.replace)
+			return 1;
+		busy("Replacing...");
+		if (delete_tree(dst, 0) < 0)
+			return -1;
+	}
+	job.replace = 0;
+	busy(job.op == J_MOVE ? "Moving..." : "Copying...");
+	if (job.op == J_MOVE && rename(src, dst) == 0)
+		return 0;
+	r = copy_tree(src, dst, 0);
+	if (r == 0 && job.op == J_MOVE)
+		r = delete_tree(src, 0);
+	return r;
+}
+
+/* carry on with the job until it ends or asks */
+static void job_run(void)
+{
+	char jf[24], src[PATHLEN], dst[PATHLEN];
+	long at;
+	int fd, r = 0;
+
+	op_err[0] = '\0';
+	job_file(jf);
+	fd = open(jf, O_RDONLY);
+	if (fd < 0) {
+		job_end();
+		return;
+	}
+	for (;;) {
+		at = job.pos;
+		if (line_at(fd, &job.pos, job.name, sizeof(job.name)) < 0)
+			break;
+		if (!job.name[0])
+			continue;
+		if (join(src, job.from, job.name) < 0 ||
+		    (job.op <= J_MOVE && join(dst, job.to, job.name) < 0)) {
+			strcpy(op_err, "The path is too long.");
+			break;
+		}
+		if (job.op == J_TRASH) {
+			busy("Moving to the Trash...");
+			r = move_to_trash(src, job.trash);
+		} else if (job.op == J_DELETE) {
+			busy("Deleting...");
+			r = delete_tree(src, 0);
+		} else
+			r = job_one(src, dst);
+		if (r == 1) {		/* ask, then come back to this name */
+			job.pos = at;
+			close(fd);
+			status_msg[0] = '\0';
+			draw_status();
+			ask_replace(dst);
+			return;
+		}
+		if (r < 0) {
+			if (!op_err[0])
+				snprintf(op_err, sizeof(op_err), "Can't do that with %s", job.name);
+			break;
+		}
+		job.done++;
+	}
+	close(fd);
+	job_end();
+}
+
+/* the answer to ask_replace: 0 Yes, 1 Yes to All, 2 No, 3 Cancel */
+static void job_answer(int k)
+{
+	char jf[24];
+	int fd;
+
+	if (k == 3) {
+		job_end();
+		return;
+	}
+	if (k == 0)
+		job.replace = 1;
+	else if (k == 1)
+		job.all = 1;
+	else {			/* No: skip this name */
+		job_file(jf);
+		fd = open(jf, O_RDONLY);
+		if (fd >= 0) {
+			line_at(fd, &job.pos, job.name, sizeof(job.name));
+			close(fd);
+		}
+	}
+	job_run();
+}
+
+/* ---------- tar files ---------- */
+
+/* is this .tar a program package (it holds an app.txt) */
+static int tar_is_pkg(const char *path)
+{
+	char h[512];
+	const char *nm;
+	long size, at = 0;
+	int fd, k, found = 0;
+
+	if (!strcmp(path, pkg_path))
+		return pkg_is;
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		return 0;
+	for (k = 0; k < 64; k++) {
+		if (lseek(fd, at, SEEK_SET) < 0 || read(fd, h, 512) != 512 || !h[0])
+			break;
+		h[99] = '\0';
+		nm = h;
+		if (nm[0] == '.' && nm[1] == '/')
+			nm += 2;
+		if (!strcmp(nm, "app.txt")) {
+			found = 1;
+			break;
+		}
+		h[135] = '\0';
+		size = strtol(h + 124, NULL, 8);
+		at += 512 + ((size + 511) & ~511L);
+	}
+	close(fd);
+	strcpy(pkg_path, path);
+	pkg_is = found;
+	return found;
+}
+
+/* run /bin/tar in a folder and wait; its error goes in op_err */
+static int run_tar(const char *dir, char **argv)
+{
+	int pid, st = 0, fd, n;
+
+	unlink(ERR_FILE);
+	pid = vfork();
+	if (pid == 0) {
+		fd = open(ERR_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd >= 0) {
+			dup2(fd, 1);
+			dup2(fd, 2);
+		}
+		if (chdir(dir) == 0)
+			execv("/bin/tar", argv);
+		_exit(127);
+	}
+	if (pid < 0) {
+		strcpy(op_err, "Can't start tar.");
+		return -1;
+	}
+	while ((int)waitpid(pid, &st, 0) < 0 && errno == EINTR)
+		;
+	if (st == 0)
+		return 0;
+	fd = open(ERR_FILE, O_RDONLY);
+	n = fd >= 0 ? read(fd, op_err, sizeof(op_err) - 1) : 0;
+	if (fd >= 0)
+		close(fd);
+	op_err[n > 0 ? n : 0] = '\0';
+	for (n = 0; op_err[n]; n++)
+		if (op_err[n] == '\n')
+			op_err[n] = op_err[n + 1] ? ' ' : '\0';
+	if (!op_err[0])
+		strcpy(op_err, "tar didn't work.");
+	return -1;
+}
+
+#define TAR_MAX	40		/* names on one tar command line */
+
+/* make dlg_in (a .tar in this folder) from the selected entries */
+static void make_tar(void)
+{
+	struct pane *pp = &panes[act];
+	char *argv[TAR_MAX + 4];
+	int i, n = 0;
+
+	argv[n++] = "tar";
+	argv[n++] = "cf";
+	argv[n++] = dlg_in;
+	for (i = 0; i < pp->n && n < TAR_MAX + 3; i++)
+		if (pp->nmark ? pp->e[i].mark : (i == pp->sel && can_mark(pp, i)))
+			if (strcmp(pp->e[i].name, dlg_in))	/* not into itself */
+				argv[n++] = pp->e[i].name;
+	argv[n] = NULL;
+	if (n == 3)
+		return;
+	busy("Making the tar file...");
+	op_err[0] = '\0';
+	if (run_tar(pp->path, argv) < 0)
+		unlink(dlg_target);	/* no half-made file left */
+	status_msg[0] = '\0';
+	refresh();
+	for (i = 0; i < panes[act].n; i++)
+		if (!strcmp(panes[act].e[i].name, dlg_in)) {
+			select_row(act, i);
+			break;
+		}
+	if (op_err[0])
+		message("Files", op_err);
+}
+
+/* does any top-level name in the tar dlg_target already exist here */
+static int tar_clash(void)
+{
+	struct pane *pp = &panes[act];
+	char h[512], *s, full[PATHLEN];
+	long size, at = 0;
+	int fd = open(dlg_target, O_RDONLY), k, clash = 0;
+
+	if (fd < 0)
+		return 0;
+	for (k = 0; k < 512 && !clash; k++) {
+		if (lseek(fd, at, SEEK_SET) < 0 || read(fd, h, 512) != 512 || !h[0])
+			break;
+		h[99] = '\0';
+		s = h;
+		if (s[0] == '.' && s[1] == '/')
+			s += 2;
+		if (strchr(s, '/'))
+			*strchr(s, '/') = '\0';
+		if (s[0] && join(full, pp->path, s) == 0 && access(full, F_OK) == 0)
+			clash = 1;
+		h[135] = '\0';
+		size = strtol(h + 124, NULL, 8);
+		if (h[156] == '5')
+			size = 0;	/* a folder */
+		at += 512 + ((size + 511) & ~511L);
+	}
+	close(fd);
+	return clash;
+}
+
+/* unpack the tar dlg_target here: ask first if that replaces something
+   (or always, when it was opened with a double-click) */
+static void extract_tar(void);
+
+static void extract_ask(int always)
+{
+	memset(dlg_text, 0, sizeof(dlg_text));
+	if (tar_clash()) {
+		snprintf(dlg_text[0], sizeof(dlg_text[0]), "Some of what is in %s",
+		         base(dlg_target));
+		strcpy(dlg_text[1], "is in this folder already.");
+		strcpy(dlg_text[2], "Replace it with what is in the tar file?");
+	} else if (always)
+		snprintf(dlg_text[0], sizeof(dlg_text[0]), "Unpack %s into this folder?",
+		         base(dlg_target));
+	else {
+		extract_tar();
+		return;
+	}
+	dlg_open(D_ASK, DO_EXTRACT, "Extract");
+}
+
+/* unpack the tar dlg_target into the folder shown */
+static void extract_tar(void)
+{
+	char *argv[4];
+
+	argv[0] = "tar";
+	argv[1] = "xf";
+	argv[2] = dlg_target;
+	argv[3] = NULL;
+	busy("Unpacking...");
+	op_err[0] = '\0';
+	run_tar(panes[act].path, argv);
+	status_msg[0] = '\0';
+	refresh();
+	if (op_err[0])
+		message("Files", op_err);
 }
 
 static void save_panes(void)
@@ -1742,8 +2351,8 @@ static void command(int c)
 	case C_INSTALL:
 	case C_OPEN:
 	case C_OPENEDIT:
-		if (pp->sel >= 0 && pp->sel < pp->n)
-			open_entry(act, pp->sel, c == C_OPENEDIT);
+		if (sel_index() >= 0)
+			open_entry(act, sel_index(), c == C_OPENEDIT);
 		break;
 	case C_PRINT:			/* the Print window (sxprint) */
 		if (sel_path(path) == 0)
@@ -1751,30 +2360,80 @@ static void command(int c)
 		break;
 	case C_CUT:
 	case C_COPY:
-		if (sel_path(path) < 0)
-			break;
-		strcpy(clip, path);
-		clip_cut = c == C_CUT;
-		snprintf(status_msg, sizeof(status_msg), "%s %s - Paste puts it in a folder",
-		         c == C_CUT ? "Cut" : "Copied", base(clip));
-		draw_status();
+		clip_set(c == C_CUT);
 		break;
 	case C_PASTE:
-		if (!clip[0])
-			break;
-		transfer(clip, pp->path, clip_cut);
-		if (clip_cut)
-			clip[0] = '\0';
+		if (clip_full() && !in_trash(act))
+			job_start(J_PASTE, pp->path, 0);
 		break;
 	case C_COPYOTHER:
 	case C_MOVEOTHER:
-		if (!two || sel_path(path) < 0)
+		if (!two || !sel_count(act) || in_trash(!act) || pp->path[0] != '/')
 			break;
-		transfer(path, panes[!act].path, c == C_MOVEOTHER);
+		job_start(c == C_MOVEOTHER ? J_MOVE : J_COPY, panes[!act].path, 0);
+		break;
+	case C_SELALL:
+		mark_all(act);
+		break;
+	case C_MKTAR: {
+		int i = sel_index();
+		char *dot;
+
+		if (!sel_count(act) || pp->path[0] != '/')
+			break;
+		memset(dlg_text, 0, sizeof(dlg_text));
+		if (i >= 0)
+			snprintf(dlg_text[0], sizeof(dlg_text[0]), "Put %s in a tar file named:",
+			         pp->e[i].name);
+		else
+			snprintf(dlg_text[0], sizeof(dlg_text[0]), "Put the %d items in a tar file named:",
+			         sel_count(act));
+		/* 8 letters at most: /data is FAT, which keeps 8.3 names */
+		if (i >= 0 && !is_dir(&pp->e[i]) && (dot = strchr(pp->e[i].name, '.')) != NULL &&
+		    dot - pp->e[i].name <= 8 && dot != pp->e[i].name) {
+			memcpy(dlg_in, pp->e[i].name, dot - pp->e[i].name);
+			strcpy(dlg_in + (dot - pp->e[i].name), ".tar");
+		} else if (i >= 0 && !strchr(pp->e[i].name, '.') && strlen(pp->e[i].name) <= 8)
+			snprintf(dlg_in, sizeof(dlg_in), "%s.tar", pp->e[i].name);
+		else
+			strcpy(dlg_in, "files.tar");
+		dlg_open(D_INPUT, DO_MKTAR, "Make Tar File");
+		break;
+	}
+	case C_EXTRACT:
+		if (sel_path(dlg_target) == 0)
+			extract_ask(0);
 		break;
 	case C_DELETE:
 		if (in_trash(act)) {
 			command(C_PURGE);
+			break;
+		}
+		if (sel_index() < 0 && sel_count(act) > 1) {	/* several */
+			int i, dirs = 0, first = -1;
+
+			for (i = 0; i < pp->n; i++)
+				if (pp->e[i].mark) {
+					dirs |= is_dir(&pp->e[i]);
+					if (first < 0)
+						first = i;
+				}
+			/* they are all in this folder, so all on the same disk */
+			if (first < 0 || join(dlg_target, pp->path, pp->e[first].name) < 0)
+				break;
+			memset(dlg_text, 0, sizeof(dlg_text));
+			dlg_trash = trash_for(dlg_target);
+			if (dlg_trash >= 0)
+				snprintf(dlg_text[0], sizeof(dlg_text[0]),
+				         "Move these %d items to the Trash?", sel_count(act));
+			else {
+				snprintf(dlg_text[0], sizeof(dlg_text[0]),
+				         "Delete these %d items for good?", sel_count(act));
+				strcpy(dlg_text[1], "This disk has no Trash, so it can't be undone.");
+				if (dirs)
+					strcpy(dlg_text[2], "Everything in the folders is deleted too.");
+			}
+			dlg_open(D_ASK, DO_DELMANY, "Delete");
 			break;
 		}
 		if (sel_path(dlg_target) < 0)
@@ -1783,12 +2442,12 @@ static void command(int c)
 		dlg_trash = trash_for(dlg_target);
 		if (dlg_trash >= 0) {
 			snprintf(dlg_text[0], sizeof(dlg_text[0]), "Move %s%s to the Trash?",
-			         is_dir(&pp->e[pp->sel]) ? "the folder " : "", base(dlg_target));
+			         is_dir(&pp->e[sel_index()]) ? "the folder " : "", base(dlg_target));
 		} else {
 			snprintf(dlg_text[0], sizeof(dlg_text[0]), "Delete %s%s for good?",
-			         is_dir(&pp->e[pp->sel]) ? "the folder " : "", base(dlg_target));
+			         is_dir(&pp->e[sel_index()]) ? "the folder " : "", base(dlg_target));
 			strcpy(dlg_text[1], "This disk has no Trash, so it can't be undone.");
-			if (is_dir(&pp->e[pp->sel]))
+			if (is_dir(&pp->e[sel_index()]))
 				strcpy(dlg_text[2], "Everything in it is deleted too.");
 		}
 		dlg_open(D_ASK, DO_DELETE, "Delete");
@@ -1862,7 +2521,7 @@ static void command(int c)
 		memset(dlg_text, 0, sizeof(dlg_text));
 		snprintf(dlg_text[0], sizeof(dlg_text[0]), "Name: %s", base(path));
 		snprintf(dlg_text[1], sizeof(dlg_text[1]), "In: %s", pp->path);
-		size_text(sz, &pp->e[pp->sel]);
+		size_text(sz, &pp->e[sel_index()]);
 		if (S_ISDIR(st.st_mode))
 			strcpy(dlg_text[2], "Type: Folder");
 		else if (st.st_size < 10000L)
@@ -1948,8 +2607,37 @@ static void dlg_done(int yes)
 		} else
 			r = delete_tree(dlg_target, 0);
 		status_msg[0] = '\0';
-		if (clip[0] && !strcmp(clip, dlg_target))
-			clip[0] = '\0';
+		break;
+	case DO_DELMANY:
+		job_start(dlg_trash >= 0 ? J_TRASH : J_DELETE, NULL, dlg_trash);
+		return;
+	case DO_EXTRACT:
+		extract_tar();
+		return;
+	case DO_MKTAR:
+		if (!dlg_in[0])
+			return;
+		if (strlen(dlg_in) < 5 || strcmp(dlg_in + strlen(dlg_in) - 4, ".tar"))
+			strncat(dlg_in, ".tar", sizeof(dlg_in) - strlen(dlg_in) - 1);
+		if (join(dlg_target, panes[act].path, dlg_in) < 0)
+			return;
+		if (access(dlg_target, F_OK) == 0) {
+			memset(dlg_text, 0, sizeof(dlg_text));
+			snprintf(dlg_text[0], sizeof(dlg_text[0]), "There is already a %s here.",
+			         dlg_in);
+			strcpy(dlg_text[1], "Replace it?");
+			dlg_open(D_ASK, DO_MKTAR2, "Make Tar File");
+			return;
+		}
+		make_tar();
+		return;
+	case DO_MKTAR2:
+		if (delete_tree(dlg_target, 0) < 0)
+			r = -1;
+		else {
+			make_tar();
+			return;
+		}
 		break;
 	case DO_PURGE:
 		busy("Deleting...");
@@ -2057,6 +2745,9 @@ static const struct mitem file_menu[] = {
 	{ "Delete",         "Del",    C_DELETE },
 	{ "Properties",     NULL,     C_PROPS },
 	{ NULL,             NULL,     C_SEP },
+	{ "Make Tar File...", NULL,   C_MKTAR },
+	{ "Extract Here",   NULL,     C_EXTRACT },
+	{ NULL,             NULL,     C_SEP },
 	{ "Empty Trash",    NULL,     C_EMPTY },
 	{ "Close",          NULL,     C_CLOSE },
 };
@@ -2064,6 +2755,8 @@ static const struct mitem edit_menu[] = {
 	{ "Cut",            "Ctrl+X", C_CUT },
 	{ "Copy",           "Ctrl+C", C_COPY },
 	{ "Paste",          "Ctrl+V", C_PASTE },
+	{ NULL,             NULL,     C_SEP },
+	{ "Select All",     NULL,     C_SELALL },
 	{ NULL,             NULL,     C_SEP },
 	{ "Copy to Other Pane", NULL, C_COPYOTHER },
 	{ "Move to Other Pane", NULL, C_MOVEOTHER },
@@ -2094,11 +2787,13 @@ static const struct mitem item_menu[] = {
 	{ "Delete",         NULL,     C_DELETE },
 	{ "Rename",         NULL,     C_RENAME },
 	{ NULL,             NULL,     C_SEP },
+	{ "Make Tar File...", NULL,   C_MKTAR },
 	{ "Properties",     NULL,     C_PROPS },
 };
-/* right-click on a .tar package */
+/* right-click on a .tar: a package installs, other files unpack */
 static const struct mitem tar_menu[] = {
 	{ "Install Program", NULL,    C_INSTALL },
+	{ "Extract Here",   NULL,     C_EXTRACT },
 	{ NULL,             NULL,     C_SEP },
 	{ "Cut",            NULL,     C_CUT },
 	{ "Copy",           NULL,     C_COPY },
@@ -2149,21 +2844,32 @@ static int item_on(const struct mitem *it)
 	int have = sel_path(path) == 0;
 
 	switch (it->cmd) {
-	case C_CUT: case C_COPY: case C_RENAME: case C_PROPS:
-	case C_OPENEDIT:
+	case C_RENAME: case C_PROPS: case C_OPENEDIT:
 		return have;
+	case C_OPEN:
+		return sel_index() >= 0;
 	case C_PRINT:			/* a file, not a folder */
-		return have && !is_dir(&panes[act].e[panes[act].sel]);
+		return have && !is_dir(&panes[act].e[sel_index()]);
 	case C_INSTALL:
-		return have;
+		return have && tar_is_pkg(path);
+	case C_EXTRACT: {
+		const char *dot = strrchr(path, '.');
+
+		return have && !is_dir(&panes[act].e[sel_index()]) && dot &&
+		       (!strcmp(dot, ".tar") || !strcmp(dot, ".TAR")) && !tar_is_pkg(path);
+	}
+	case C_CUT: case C_COPY: case C_MKTAR:
+		return sel_count(act) > 0 && !in_trash(act);
+	case C_SELALL:
+		return !in_trash(act) && panes[act].n > 0;
 	case C_PASTE:
-		return clip[0] != 0 && !in_trash(act);
+		return clip_full() && !in_trash(act);
 	case C_COPYOTHER: case C_MOVEOTHER:
-		return two && have && !in_trash(!act);
+		return two && sel_count(act) > 0 && !in_trash(act) && !in_trash(!act);
 	case C_RESTORE: case C_PURGE:
 		return in_trash(act) && panes[act].sel >= 0 && panes[act].sel < panes[act].n;
 	case C_DELETE:
-		return have || (in_trash(act) && panes[act].n > 0);
+		return sel_count(act) > 0 || (in_trash(act) && panes[act].n > 0);
 	case C_EMPTY:
 		return in_trash(act) && panes[act].n > 0;
 	case C_MKDIR: case C_NEWFILE: case C_TERM: case C_SETHOME:
@@ -2503,13 +3209,32 @@ static void button_down(GR_EVENT_BUTTON *e)
 	if (row == -2)
 		return;
 	if (row >= 0) {
+		struct pane *pp = &panes[p];
+
+		if (!right && x < pp->x + 24 && can_mark(pp, row)) {
+			mark_toggle(p, row);	/* a click on the icon: one more or less */
+			last_row = -1;
+			return;
+		}
 		if (!right && row == last_row && p == last_pane &&
 		    e->time - last_time < 500) {
 			last_row = -1;
 			open_entry(p, row, 0);
 			return;
 		}
+		if (right && pp->nmark > 1 && pp->e[row].mark) {
+			/* the menu is for all the marked ones */
+			pp->sel = row;
+			m_open(item_menu, NITEMS(item_menu), x, y, -1);
+			return;
+		}
+		unmark(p);
 		select_row(p, row);
+		if (!right) {		/* a drag from here marks rows */
+			mark_pane = p;
+			mark_from = mark_to = row;
+			GrSelectEvents(win, WIN_EVENTS | GR_EVENT_MASK_MOUSE_MOTION);
+		}
 		last_row = row;
 		last_pane = p;
 		last_time = e->time;
@@ -2530,6 +3255,36 @@ static void button_down(GR_EVENT_BUTTON *e)
 		m_open(trash_space_menu, NITEMS(trash_space_menu), x, y, -1);
 	else if (right)
 		m_open(space_menu, NITEMS(space_menu), x, y, -1);
+	else
+		unmark(p);
+}
+
+/* the mouse moved while a drag over rows is on */
+static void mark_drag(int x, int y)
+{
+	struct pane *pp = &panes[mark_pane];
+	int rows = list_rows(), ly = LIST_Y + HEAD_H + 2, r;
+
+	if (y < ly) {			/* above or below the list: scroll */
+		scroll(mark_pane, -1);
+		r = pp->top;
+	} else if (y >= ly + rows * ROW_H) {
+		scroll(mark_pane, 1);
+		r = pp->top + rows - 1;
+	} else
+		r = pp->top + (y - ly) / ROW_H;
+	if (r >= pp->n)
+		r = pp->n - 1;
+	if (r < 0 || r == mark_to)
+		return;
+	mark_to = r;
+	if (r == mark_from && pp->nmark <= 1) {
+		unmark(mark_pane);
+		select_row(mark_pane, r);
+		return;
+	}
+	mark_range(mark_pane, mark_from, r);
+	last_row = -1;			/* a drag is no double-click */
 }
 
 /* ---------- keys ---------- */
@@ -2549,6 +3304,11 @@ static void key_down(int ch)
 	}
 	status_msg[0] = '\0';
 	switch (ch) {
+	case ' ':			/* mark or unmark, then the next one */
+		if (can_mark(pp, pp->sel))
+			mark_toggle(act, pp->sel);
+		select_row(act, pp->sel + 1);
+		return;
 	case MWKEY_UP:       select_row(act, pp->sel - 1); return;
 	case MWKEY_DOWN:     select_row(act, pp->sel + 1); return;
 	case MWKEY_PAGEUP:   select_row(act, pp->sel - rows + 1); return;
@@ -2578,6 +3338,7 @@ static void key_down(int ch)
 	case 23: command(C_CLOSETAB); return;	/* Ctrl+W */
 	case 12: command(C_GOTO); return;	/* Ctrl+L */
 	case MWKEY_ESCAPE:
+		unmark(act);
 		return;
 	}
 	/* a letter: the next name that starts with it */
@@ -2708,8 +3469,9 @@ int main(int argc, char **argv)
 			if (dlg) {
 				if (ev.button.wid == dlg)
 					dlg_button(ev.button.x, ev.button.y);
-			} else if (drag_pane >= 0) {
+			} else if (drag_pane >= 0 || mark_pane >= 0) {
 				drag_pane = -1;
+				mark_pane = -1;
 				GrSelectEvents(win, WIN_EVENTS);
 			} else if (menu && ev.button.wid == menu)
 				m_choose(m_hit(ev.button.y));
@@ -2717,6 +3479,8 @@ int main(int argc, char **argv)
 		case GR_EVENT_TYPE_MOUSE_MOTION:
 			if (drag_pane >= 0)
 				thumb_drag(ev.mouse.y);
+			else if (mark_pane >= 0 && ev.mouse.wid == win)
+				mark_drag(ev.mouse.x, ev.mouse.y);
 			else if (menu && ev.mouse.wid == menu) {
 				int i = m_hit(ev.mouse.y);
 

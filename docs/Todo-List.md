@@ -15,6 +15,8 @@
     - Done 2026-12-15 (PR 51): Josh confirmed on the laptop that Restart works again.
     - Reopened 2026-12-15: Josh says it still hangs at the same screen now and then.
     - In progress 2026-12-15 (PR 55): before the reset the kernel now waits for the CF card to finish writing (it can still be busy after the last writes of the shutdown), and waits longer for it after its own reset. Restart still works in QEMU, with and without the chipset stand-in, and the disk checks clean afterwards. Josh: please try Restart several times, also right after saving a file.
+    - 2026-12-15: Josh: the hang is random, even right after a fresh start; the disk light is off, Ctrl+Alt+Del does nothing and waiting doesn't help. So the CF card's writing is probably not the cause.
+    - In progress 2026-12-15 (PR 56): Restart now says on the screen how it resets the laptop ("Restarting through the chipset's watchdog.", or why it uses the keyboard controller instead), so a hang can be matched to the way it restarted. All three messages checked in QEMU. Josh: please also try with Pri Slave, Sec Master and Sec Slave set to None in the BIOS setup.
 
 ## Features and Software:
 ### OS
@@ -75,7 +77,9 @@
     - In progress 2026-12-15 (PR 52): the Store can be maximized and resized; the list grows to fit. Checked in QEMU.
     - Done 2026-12-15 (PR 52): Josh confirmed it works on the laptop.
 - [ ] File manager ability to select multiple files to copy, move, delete and to create and extract tar files.
+    - In progress 2026-12-15 (PR 56): select several by dragging over them, clicking their icons, Space (marks and moves down) or Edit > Select All; Esc or a plain click clears. Cut, Copy, Paste, Delete (one question for all) and Copy/Move to Other Pane work on all of them; Paste works between Files windows too. File > Make Tar File... (or right-click) packs them into a .tar; a .tar that isn't a program package unpacks with a double-click or Extract Here. Checked in QEMU on the root disk and /data (copy, move across disks, Trash, tar both ways; disk checks clean).
 - [ ] Ability to overwrite an existing file of the same name when copying or moving. Should pop up and ask the user if they want to overwrite the existing file.
+    - In progress 2026-12-15 (PR 56): a name that is already there asks "Replace it?" with Yes, Yes to All, No and Cancel (a folder is replaced with everything in it). Unpacking a tar asks too, when it would replace something. Checked in QEMU: Yes, Yes to All, No and Cancel each did the right thing.
 - [x] A scroll bar in the software store for a mouse without a scroll wheel.
     - In progress 2026-12-15 (PR 52): the list has a scroll bar (arrows, page clicks, drag the slider, hold to repeat). Checked in QEMU.
     - Done 2026-12-15 (PR 52): Josh confirmed it works on the laptop.
