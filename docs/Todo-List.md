@@ -58,6 +58,7 @@
 - [ ] Update all button in the software store if there are multiple updates available.
     - In progress 2026-12-15 (PR 52): Update All button (and Ctrl+U) updates every program with a newer version; a waiting System Update is asked about first and done last. Checked in QEMU: 3 programs updated, Cancel on the System Update warning skipped it.
 - [ ] Button to delete a backup from the server or USB from the backup application.
+    - In progress 2026-12-15 (PR 53): Backup has a Delete... button (and the Delete key), which asks first. On the server the backup goes to store/backups/deleted (so it can be undone on the PC); on a USB stick it is removed. Checked in QEMU with the server and a USB stick.
 - [ ] To be able to scroll left and right in the text editor if the text leaves the screen.
 - [ ] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
 - [ ] Right clicking in the start menu to add icons to desktop.

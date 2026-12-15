@@ -24,8 +24,12 @@
  * the stick itself (sxusb.h) and unmounts it again when done if it wasn't
  * mounted before, so the stick can be pulled out right after.
  *
- * Keys: Up/Down choose a backup, Enter restores it (asks first), Ctrl+R
- * (or F5) reads the list again.
+ * Delete... removes the chosen backup (asks first). On the server it is
+ * moved to backups/deleted/ (DELETE /backups/<name>.tar), so a slip can be
+ * undone on the PC; on the USB stick the file is removed.
+ *
+ * Keys: Up/Down choose a backup, Enter restores it and Delete deletes it
+ * (both ask first), Ctrl+R (or F5) reads the list again.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +75,8 @@
 #define LIST_H		(ROWS * ROW_H + 4)
 #define RES_Y		(LIST_Y + LIST_H + 6)
 #define STAT_Y		(WIN_H - 18)
+#define DEL_X		(16 + BTN_W + 8)	/* Delete... and Refresh, after Restore... */
+#define REF_X		(DEL_X + BTN_W + 8)
 
 #define PATHLEN		128
 #define MAXBK		24
@@ -243,7 +249,8 @@ static void draw_bottom(void)
 {
 	fill(win, C_FACE, 0, RES_Y, WIN_W, STAT_Y - RES_Y);
 	button(win, 16, RES_Y, BTN_W, "Restore...", sel < nbk);
-	button(win, 16 + BTN_W + 8, RES_Y, BTN_W, "Refresh", to_usb || server[0]);
+	button(win, DEL_X, RES_Y, BTN_W, "Delete...", sel < nbk);
+	button(win, REF_X, RES_Y, BTN_W, "Refresh", to_usb || server[0]);
 }
 
 static void draw_all(void)
@@ -942,31 +949,80 @@ static void restore(void)
 	draw_status();
 }
 
-/* ---------- the restore question ---------- */
+/* ---------- deleting a backup ---------- */
+
+static void delete_backup(void)
+{
+	static char buf[512];		/* the reply's headers must fit */
+	char req[128], msg[80];
+	int fd, ok;
+
+	if (sel >= nbk)
+		return;
+	if (to_usb) {
+		if (usb_open() < 0)
+			return;
+		snprintf(buf, sizeof(buf), "%s/%s.tar", USB_BAK, bks[sel].name);
+		ok = unlink(buf) == 0;
+		usb_close();
+		if (!ok) {
+			set_status("Couldn't delete it from the USB stick");
+			return;
+		}
+	} else {
+		set_status("Deleting...");
+		fd = open_server();
+		if (fd < 0)
+			return;
+		snprintf(req, sizeof(req), "DELETE /backups/%s.tar HTTP/1.0\r\nHost: %s\r\n\r\n",
+		         bks[sel].name, host);
+		ok = write_all(fd, req, strlen(req)) == 0 && read_reply(fd, buf, sizeof(buf)) >= 0;
+		close(fd);
+		if (!ok)
+			return;		/* the status says why */
+	}
+	snprintf(msg, sizeof(msg), "Deleted the backup from %s", bks[sel].date);
+	load_list();
+	set_status(msg);
+}
+
+/* ---------- the restore and delete questions ---------- */
 
 #define DLG_W		360
 #define DLG_H		124
 
+static int dlg_del;			/* the dialog asks about Delete, not Restore */
+
 static void dlg_draw(void)
 {
 	char buf[64];
+	const char *what = dlg_del ? "Delete" : "Restore";
 
 	fill(dlg, C_FACE, 0, 0, DLG_W, DLG_H);
 	raised(dlg, 0, 0, DLG_W, DLG_H);
 	fill(dlg, C_NAVY, 3, 3, DLG_W - 6, 18);
-	text(dlg, C_WHITE, 8, 3 + (18 - font_h) / 2, "Restore");
-	snprintf(buf, sizeof(buf), "Restore the backup from %s?", sel < nbk ? bks[sel].date : "");
+	text(dlg, C_WHITE, 8, 3 + (18 - font_h) / 2, what);
+	snprintf(buf, sizeof(buf), "%s the backup from %s?", what, sel < nbk ? bks[sel].date : "");
 	text(dlg, C_BLACK, 12, 30, buf);
-	text(dlg, C_BLACK, 12, 30 + font_h + 2, "Files with the same names on this laptop");
-	text(dlg, C_BLACK, 12, 30 + 2 * (font_h + 2), "are replaced by the ones in the backup.");
-	button(dlg, DLG_W / 2 - 84, DLG_H - 32, 80, "Restore", 1);
+	if (dlg_del && to_usb) {
+		text(dlg, C_BLACK, 12, 30 + font_h + 2, "It is removed from the USB stick");
+		text(dlg, C_BLACK, 12, 30 + 2 * (font_h + 2), "and can't be restored after this.");
+	} else if (dlg_del) {
+		text(dlg, C_BLACK, 12, 30 + font_h + 2, "It leaves the list. The server keeps it");
+		text(dlg, C_BLACK, 12, 30 + 2 * (font_h + 2), "in its backups/deleted folder.");
+	} else {
+		text(dlg, C_BLACK, 12, 30 + font_h + 2, "Files with the same names on this laptop");
+		text(dlg, C_BLACK, 12, 30 + 2 * (font_h + 2), "are replaced by the ones in the backup.");
+	}
+	button(dlg, DLG_W / 2 - 84, DLG_H - 32, 80, what, 1);
 	button(dlg, DLG_W / 2 + 4, DLG_H - 32, 80, "Cancel", 1);
 }
 
-static void dlg_open(void)
+static void dlg_open(int del)
 {
 	if (sel >= nbk)
 		return;
+	dlg_del = del;
 	dlg = GrNewWindow(win, (WIN_W - DLG_W) / 2, (WIN_H - DLG_H) / 2, DLG_W, DLG_H,
 	                  0, C_FACE, 0);
 	/* BUTTON_UP too, so the click stays with the dialog (Nano-X grab) */
@@ -980,7 +1036,9 @@ static void dlg_done(int ok)
 {
 	GrDestroyWindow(dlg);
 	dlg = 0;
-	if (ok)
+	if (ok && dlg_del)
+		delete_backup();
+	else if (ok)
 		restore();
 }
 
@@ -1023,8 +1081,10 @@ static void click(GR_EVENT_BUTTON *e)
 	} else if (in_rect(x, y, 16, BAK_Y, BTN_W, BTN_H))
 		back_up();
 	else if (in_rect(x, y, 16, RES_Y, BTN_W, BTN_H))
-		dlg_open();
-	else if (in_rect(x, y, 16 + BTN_W + 8, RES_Y, BTN_W, BTN_H))
+		dlg_open(0);
+	else if (in_rect(x, y, DEL_X, RES_Y, BTN_W, BTN_H))
+		dlg_open(1);
+	else if (in_rect(x, y, REF_X, RES_Y, BTN_W, BTN_H))
 		load_list();
 	else if (in_rect(x, y, 10, LIST_Y + 2, WIN_W - 20, ROWS * ROW_H)) {
 		int row = top + (y - LIST_Y - 2) / ROW_H;
@@ -1049,7 +1109,10 @@ static void key(int ch)
 	case MWKEY_HOME:     select_row(0); break;
 	case MWKEY_END:      select_row(nbk - 1); break;
 	case MWKEY_ENTER: case '\n':
-		dlg_open();
+		dlg_open(0);
+		break;
+	case MWKEY_DELETE: case 127:
+		dlg_open(1);
 		break;
 	case MWKEY_F5: case 18:	/* Ctrl+R */
 		load_list();

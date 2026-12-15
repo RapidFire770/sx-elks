@@ -25,7 +25,8 @@ Backups: the Backup program on the laptop (sxbackup) sends a tar file of
 its settings and files with PUT /backup/<name>.tar (chunked); it is kept
 as FOLDER/backups/<name>.tar. GET /backups.txt lists them
 (name|KB|date), and GET /backups/<name>.tar sends one back for a restore.
-Delete old backups from that folder by hand.
+DELETE /backups/<name>.tar (the Backup program's Delete...) moves it to
+FOLDER/backups/deleted/, out of the list; empty that folder by hand.
 
 Printing (only with --print): the laptop's Print window (sxprint) asks
 GET /printers.txt for this PC's printers (name|1 for the default|) and
@@ -417,6 +418,32 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return
         print(f'backup saved: {path} ({got // 1024} KB)')
         self.send_text(200, os.path.basename(path)[:-4] + '\n')
+
+    def do_DELETE(self):
+        """DELETE /backups/<name>.tar: move it to backups/deleted, so a slip can be undone"""
+        m = re.match(r'^/backups/([^/]+)\.tar$', self.path)
+        if not m or not BACKUP_NAME.match(m.group(1)):
+            self.send_text(400, 'bad backup name\n')
+            return
+        d = os.path.join(self.directory, 'backups')
+        path = os.path.join(d, m.group(1) + '.tar')
+        if not os.path.isfile(path):
+            self.send_text(404, 'That backup is not on the server any more\n')
+            return
+        gone = os.path.join(d, 'deleted')
+        os.makedirs(gone, exist_ok=True)
+        dest = os.path.join(gone, m.group(1) + '.tar')
+        n = 1
+        while os.path.exists(dest):
+            n += 1
+            dest = os.path.join(gone, '%s-%d.tar' % (m.group(1), n))
+        try:
+            os.replace(path, dest)
+        except OSError as e:
+            self.send_text(500, 'The server could not delete it (%s)\n' % e.strerror)
+            return
+        print(f'backup deleted: {path} (kept as {dest})')
+        self.send_text(200, 'deleted\n')
 
     def do_GET(self):
         if self.path.split('?')[0] == '/backups.txt':

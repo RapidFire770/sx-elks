@@ -408,6 +408,10 @@ one the Store uses.
   that backup back where it was, with the date it had. Files with the same
   name are replaced; other files are left alone. Restart afterwards so the
   desktop and the boot setup use the restored settings.
+- Delete... (or the Delete key on a backup) asks first, then takes the
+  backup out of the list. On the server it is moved to
+  `store/backups/deleted/`, so a slip can still be undone on the PC (empty
+  that folder by hand); on a USB stick the file is removed.
 - A backup is a plain tar file, so you can open it on the PC too
   (`tar -tvf store/backups/261214-0031.tar`).
 - Restore only writes into `/etc`, `/bootopts`, `/root` and `/data`, so a
