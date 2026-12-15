@@ -177,9 +177,12 @@ Things the build relies on:
   `git diff` against the state before it, keep its preamble (and add a
   line on what changed upstream). Then check the later patches still
   apply. This is the one case where a merged patch is edited.
-- Upstream's `irq.c` tests `CONFIG_PMODE_286` (never set; the option is
-  `CONFIG_286_PMODE`), so the PM kernel gets the real-mode trampoline
-  count. `patches/elks/0016` raises it to 8 for INT 7 (the 387).
+- Upstream's `irq_init()` points INT 0-7 at its own `fault_handler`
+  (`arch/i86/kernel/fault.c`), but the real-mode trampoline table only
+  has room for INT 0-2 (`NR_INTRS 3`; PM has 0x11). `patches/elks/0016`
+  raises it to 8 and takes INT 7 over for the 387 with
+  `install_trampoline()`: `request_intr()` on a taken vector returns
+  `-EBUSY` without a word.
 
 ## Coding standards
 
@@ -272,8 +275,8 @@ These each cost a debugging session. Check new code against them.
 - Keyboard (`kbd_tty`): no modifier state, no F-keys or PgUp/PgDn.
   Backspace is 8, Delete is 127, Home/End work, Ctrl+letter is the control
   code. **Ctrl+A quits Nano-X**, so don't bind it in apps.
-- Kernel code size: the real-mode kernel's near code is 64,848 of its
-  65,536 bytes (`Kernel is ... B code` in the build log; PM is 61,264).
+- Kernel code size: the real-mode kernel's near code is 64,864 of its
+  65,536 bytes (`Kernel is ... B code` in the build log; PM is 61,840).
   Put new kernel code in far text: `FARPROC` (`linuxmt/init.h`), or
   `FATPROC` in the FAT code.
 - Kernel limits that matter more than RAM: process slots (20 on PM), the
