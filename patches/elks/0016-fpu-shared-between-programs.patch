@@ -20,22 +20,30 @@ the 387 at once spoiled each other's numbers.
   and both hung (seen in QEMU). The area is freed when the program exits
   or execs. Programs that never use the 387 cost nothing. Without a
   coprocessor nothing changes.
-- irq.c/irq.h: INT 7 goes to fpu_trap (request_intr) when one was
-  found. Upstream's trampoline table only had room for INT 0 and 2
-  (NR_INTRS 3; its PM case tests CONFIG_PMODE_286, which is never set),
-  so NR_INTRS is 8. This is done last in irq_init(): printk enables interrupts, and
-  in protected mode a timer interrupt before the PIC is moved off the CPU
-  exception vectors panics ("unhandled PM fault ... EXC 0008").
+- irq.c/irq.h: INT 7 goes to fpu_trap when one was found. Upstream's
+  irq_init() points INT 0-7 at fault_handler ("NO FPU FAULT" for INT 7),
+  so fpu_trap replaces that trampoline with install_trampoline()
+  (request_intr would say EBUSY); with no coprocessor, upstream's handler
+  stays. The real-mode trampoline table only has room for INT 0-2
+  (NR_INTRS 3), so there NR_INTRS is 8 (the PM kernel has 0x11). This is
+  done last in irq_init(): printk enables interrupts, and in protected
+  mode a timer interrupt before the PIC is moved off the CPU exception
+  vectors panics ("unhandled PM fault ... EXC 0008").
 - sched.c calls fpu_switch() before each task switch; exit.c and exec.c
   call fpu_release().
 - The Fractal program (src/sxdesk/sxfract.c) uses it.
 
+Rebased 2026-12-15 on upstream e35ca670 ("generalized catchable CPU
+exception handling"): divzero.o/nmi.o became fault.o, upstream now
+catches INT 0-7 itself and fixed the CONFIG_286_PMODE test, so INT 7 is
+taken over from fault_handler instead of requested.
+
 diff --git a/elks/arch/i86/kernel/Makefile b/elks/arch/i86/kernel/Makefile
-index 228742b8..bc742bc1 100644
+index 2aec9c8b..e417a7b0 100644
 --- a/elks/arch/i86/kernel/Makefile
 +++ b/elks/arch/i86/kernel/Makefile
 @@ -39,7 +39,7 @@ OBJS  = strace.o irq.o irqtab.o process.o \
- 		entry.o signal.o timer.o softirq.o divzero.o nmi.o
+ 		entry.o signal.o timer.o softirq.o fault.o
  
  ifeq ($(CONFIG_ARCH_IBMPC), y)
 -OBJS += irq-8259.o reset-ibm.o timer-8254.o
@@ -226,21 +234,21 @@ index 00000000..c92ae680
 +    }
 +}
 diff --git a/elks/arch/i86/kernel/irq.c b/elks/arch/i86/kernel/irq.c
-index 54eb082d..2221c1c8 100644
+index 0eca4427..291b0e8c 100644
 --- a/elks/arch/i86/kernel/irq.c
 +++ b/elks/arch/i86/kernel/irq.c
 @@ -34,7 +34,9 @@
- #elif defined(CONFIG_PMODE_286)
+ #elif defined(CONFIG_286_PMODE)
  #define NR_INTRS    0x11            /* catch INT 10h */
  #else
 -#define NR_INTRS    3               /* catch INT 0/2 (DIV0, NMI) */
-+/* SX-ELKS: and INT 7 for the 387 (fpu.c). The PM kernel comes here too:
-+ * its config name is CONFIG_286_PMODE. */
-+#define NR_INTRS    8               /* catch INT 0/2/7 (DIV0, NMI, FPU) */
++/* SX-ELKS: irq_init() asks for INT 0-7 (and fpu.c needs INT 7 for the
++ * 387); with room for only 3, INT 3-7 were silently refused. */
++#define NR_INTRS    8               /* catch INT 0-7 (DIV0, NMI, ..., FPU) */
  #endif
  
  #define MAX_TRAMP   (16+NR_INTRS)   /* # static trampolines allocated */
-@@ -176,4 +178,14 @@ void INITPROC irq_init(void)
+@@ -183,4 +185,16 @@ void INITPROC irq_init(void)
  
      enable_timer_tick();        /* reprogram timer for 100 HZ */
  #endif
@@ -250,9 +258,11 @@ index 54eb082d..2221c1c8 100644
 +     * SX-ELKS: a 287/387, shared between programs (fpu.c). Last, as its
 +     * printk enables interrupts (dmesg_addch): in protected mode a timer
 +     * interrupt before the PIC is moved off the CPU exceptions panics.
++     * INT 7 already goes to fault_handler ("NO FPU FAULT"), so its
++     * trampoline is pointed at fpu_trap instead (request_intr says EBUSY).
 +     */
 +    if (fpu_init())
-+        request_intr(7, fpu_trap, INT_GENERIC); /* INT 7 coprocessor not available */
++        install_trampoline(7 + 16, 7, (int_proc)fpu_trap, INT_GENERIC);
 +#endif
  }
 diff --git a/elks/fs/exec.c b/elks/fs/exec.c
@@ -268,12 +278,12 @@ index 75df1846..bb18df0d 100644
      /* Close required files */
      i = 0;
 diff --git a/elks/include/arch/irq.h b/elks/include/arch/irq.h
-index fdbec662..99cec790 100644
+index 4a436aa1..ff90c2d6 100644
 --- a/elks/include/arch/irq.h
 +++ b/elks/include/arch/irq.h
-@@ -24,6 +24,8 @@ void idle_halt(void);
- void div0_handler(int irq, struct pt_regs *regs);
- void nmi_handler(int irq, struct pt_regs *regs);
+@@ -23,6 +23,8 @@ void idle_halt(void);
+ 
+ void fault_handler(int irq, struct pt_regs *regs);
  void ibrk_handler(int irq, struct pt_regs *regs); /* NEC V25 specific IO Break handler */
 +int fpu_init(void);                                 /* SX-ELKS: fpu.c */
 +void fpu_trap(int irq, struct pt_regs *regs);
