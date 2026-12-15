@@ -57,22 +57,28 @@
     - Done 2026-12-14 (PR 48, 49, 50): Josh printed from the laptop on his Brother printer through the store server on the Pi, from the Text Editor (File > Print...) and from Files (right-click > Print...).
 
 ### Needed before new software
-- [ ] Update all button in the software store if there are multiple updates available.
+- [x] Update all button in the software store if there are multiple updates available.
     - In progress 2026-12-15 (PR 52): Update All button (and Ctrl+U) updates every program with a newer version; a waiting System Update is asked about first and done last. Checked in QEMU: 3 programs updated, Cancel on the System Update warning skipped it.
-- [ ] Button to delete a backup from the server or USB from the backup application.
+    - Done 2026-12-15 (PR 52): Josh confirmed it works on the laptop.
+- [x] Button to delete a backup from the server or USB from the backup application.
     - In progress 2026-12-15 (PR 53): Backup has a Delete... button (and the Delete key), which asks first. On the server the backup goes to store/backups/deleted (so it can be undone on the PC); on a USB stick it is removed. Checked in QEMU with the server and a USB stick.
-- [ ] To be able to scroll left and right in the text editor if the text leaves the screen.
+    - Done 2026-12-15 (PR 53): Josh confirmed it works on the laptop.
+- [x] To be able to scroll left and right in the text editor if the text leaves the screen.
     - In progress 2026-12-15 (PR 53): the view follows the cursor past the right edge (in jumps of 8 columns) and there is a scroll bar under the text (arrows, page clicks, drag). Checked in QEMU with a file of long lines: End, typing past the edge, the arrows, the track and dragging.
-- [ ] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
+    - Done 2026-12-15 (PR 53): Josh confirmed it works on the laptop.
+- [x] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
     - In progress 2026-12-15 (PR 54): a bar under the song list with a slider, and "0:12 / 0:33" in the status line. Click or drag to jump; Left/Right jump 10 s. Music Player 1.2 in the Store. Checked in QEMU: Right, Left and a drag all jump to the right time, and the sound goes on after each jump.
+    - Done 2026-12-15 (PR 54): Josh confirmed it works on the laptop.
 - [ ] Right clicking in the start menu to add icons to desktop.
     - In progress 2026-12-15 (PR 55): right-click a program in the Start menu for Open or Add to Desktop ("On the Desktop already" if it has one); the icon goes in the first free place. Checked in QEMU with a built-in program (Tetris) and a Store one (pong).
-- [ ] Maximize button should work for the software store.
+- [x] Maximize button should work for the software store.
     - In progress 2026-12-15 (PR 52): the Store can be maximized and resized; the list grows to fit. Checked in QEMU.
+    - Done 2026-12-15 (PR 52): Josh confirmed it works on the laptop.
 - [ ] File manager ability to select multiple files to copy, move, delete and to create and extract tar files.
 - [ ] Ability to overwrite an existing file of the same name when copying or moving. Should pop up and ask the user if they want to overwrite the existing file.
-- [ ] A scroll bar in the software store for a mouse without a scroll wheel.
+- [x] A scroll bar in the software store for a mouse without a scroll wheel.
     - In progress 2026-12-15 (PR 52): the list has a scroll bar (arrows, page clicks, drag the slider, hold to repeat). Checked in QEMU.
+    - Done 2026-12-15 (PR 52): Josh confirmed it works on the laptop.
 
 ### Software Store - New Software
 - [ ] Office (Word Processor, Spread Sheets)
