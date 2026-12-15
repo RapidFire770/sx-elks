@@ -277,7 +277,8 @@ static const char help_text[] =
 	"\n"
 	"Double-click a desktop icon to open it.\n"
 	"Drag icons to move them. Right-click the\n"
-	"desktop to add one, an icon to remove it.\n"
+	"desktop to add one, an icon to remove it,\n"
+	"or a program in the Start menu to add it.\n"
 	"Files shows your folders; right-click a\n"
 	"file for Copy, Delete, Rename and more.\n"
 	"The Start menu lists programs by kind.\n"
@@ -2158,6 +2159,35 @@ static void menu_activate(int level, int i)
 	do_action(it->act, it->arg);
 }
 
+/*
+ * Right-click on a program in the Start menu: a small menu to open it or
+ * give it a desktop icon (in the first free place). The Start menu closes
+ * first, as there are only two menu levels.
+ */
+static struct mitem prog_menu[2];
+
+static int is_program(const struct mitem *it)
+{
+	return it->act == A_RUN || it->act == A_IMAGE || it->act == A_APP ||
+	       it->act == A_APP_TERM;
+}
+
+static void prog_popup(const struct mitem *it, int x, int y)
+{
+	int have = has_icon(it->label);
+
+	prog_menu[0] = *it;
+	prog_menu[0].label = "Open";
+	prog_menu[1].label = have ? "On the Desktop already" : "Add to Desktop";
+	prog_menu[1].icon = ic_desktop16;
+	prog_menu[1].act = have ? A_NONE : A_ADD_ICON;
+	prog_menu[1].sub = 0;
+	prog_menu[1].arg = it->label;	/* builtin[] or apps[]: stays put */
+	menu_col = menu_row = -1;	/* the first free place */
+	close_menu(0);
+	open_menu(0, prog_menu, NITEMS(prog_menu), x, y);
+}
+
 static int menu_level(GR_WINDOW_ID wid)
 {
 	if (menus[0].wid && wid == menus[0].wid)
@@ -2961,7 +2991,13 @@ static void handle(GR_EVENT *ev)
 			cal_button(ev->button.x, ev->button.y);
 		else if ((level = menu_level(ev->button.wid)) >= 0) {
 			int i = menu_hit(&menus[level], ev->button.x, ev->button.y);
-			if (i >= 0)
+
+			if (i >= 0 && (ev->button.changebuttons & GR_BUTTON_R) &&
+			    menus[0].items == start_menu &&
+			    is_program(&menus[level].items[i]))
+				prog_popup(&menus[level].items[i], ev->button.rootx,
+					ev->button.rooty);
+			else if (i >= 0)
 				menu_activate(level, i);
 		}
 		break;

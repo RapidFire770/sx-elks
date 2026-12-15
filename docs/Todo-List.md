@@ -10,9 +10,11 @@
 - [x] Sounds when going down for a shutdown or reboot can get stuck playing on a note until the system shuts off and gets powered off.
     - In progress 2026-12-15 (PR 51): the Music Player held its notes when it was closed by Shut Down (seen in QEMU on the nightly: a note rang on to the end). It now lets them go however it ends, Shut Down stops any note left, and the desktop sounds use their own instrument again after the Music Player. Silent after Shut Down in QEMU. Josh: please try Shut Down and Restart while a song plays.
     - Done 2026-12-15 (PR 51): Josh confirmed on the laptop that no sound is left playing.
-- [x] Reboot has broken at some point again after updates and gets stuck at that BIOS screen again (AMIBIOS, after "Pri Master: 20121107 CF 2GB").
+- [ ] Reboot has broken at some point again after updates and gets stuck at that BIOS screen again (AMIBIOS, after "Pri Master: 20121107 CF 2GB").
     - In progress 2026-12-15 (PR 51): Restart now resets the whole laptop through the M6117 chipset's watchdog (like switching it off and on) instead of only the processor, which left the other chips as they were. Checked in QEMU with a stand-in for the chipset, and that it falls back to the old way without one. Josh: please try Restart a few times on the laptop.
     - Done 2026-12-15 (PR 51): Josh confirmed on the laptop that Restart works again.
+    - Reopened 2026-12-15: Josh says it still hangs at the same screen now and then.
+    - In progress 2026-12-15 (PR 55): before the reset the kernel now waits for the CF card to finish writing (it can still be busy after the last writes of the shutdown), and waits longer for it after its own reset. Restart still works in QEMU, with and without the chipset stand-in, and the disk checks clean afterwards. Josh: please try Restart several times, also right after saving a file.
 
 ## Features and Software:
 ### OS
@@ -55,21 +57,28 @@
     - Done 2026-12-14 (PR 48, 49, 50): Josh printed from the laptop on his Brother printer through the store server on the Pi, from the Text Editor (File > Print...) and from Files (right-click > Print...).
 
 ### Needed before new software
-- [ ] Update all button in the software store if there are multiple updates available.
+- [x] Update all button in the software store if there are multiple updates available.
     - In progress 2026-12-15 (PR 52): Update All button (and Ctrl+U) updates every program with a newer version; a waiting System Update is asked about first and done last. Checked in QEMU: 3 programs updated, Cancel on the System Update warning skipped it.
-- [ ] Button to delete a backup from the server or USB from the backup application.
+    - Done 2026-12-15 (PR 52): Josh confirmed it works on the laptop.
+- [x] Button to delete a backup from the server or USB from the backup application.
     - In progress 2026-12-15 (PR 53): Backup has a Delete... button (and the Delete key), which asks first. On the server the backup goes to store/backups/deleted (so it can be undone on the PC); on a USB stick it is removed. Checked in QEMU with the server and a USB stick.
-- [ ] To be able to scroll left and right in the text editor if the text leaves the screen.
+    - Done 2026-12-15 (PR 53): Josh confirmed it works on the laptop.
+- [x] To be able to scroll left and right in the text editor if the text leaves the screen.
     - In progress 2026-12-15 (PR 53): the view follows the cursor past the right edge (in jumps of 8 columns) and there is a scroll bar under the text (arrows, page clicks, drag). Checked in QEMU with a file of long lines: End, typing past the edge, the arrows, the track and dragging.
-- [ ] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
+    - Done 2026-12-15 (PR 53): Josh confirmed it works on the laptop.
+- [x] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
     - In progress 2026-12-15 (PR 54): a bar under the song list with a slider, and "0:12 / 0:33" in the status line. Click or drag to jump; Left/Right jump 10 s. Music Player 1.2 in the Store. Checked in QEMU: Right, Left and a drag all jump to the right time, and the sound goes on after each jump.
+    - Done 2026-12-15 (PR 54): Josh confirmed it works on the laptop.
 - [ ] Right clicking in the start menu to add icons to desktop.
-- [ ] Maximize button should work for the software store.
+    - In progress 2026-12-15 (PR 55): right-click a program in the Start menu for Open or Add to Desktop ("On the Desktop already" if it has one); the icon goes in the first free place. Checked in QEMU with a built-in program (Tetris) and a Store one (pong).
+- [x] Maximize button should work for the software store.
     - In progress 2026-12-15 (PR 52): the Store can be maximized and resized; the list grows to fit. Checked in QEMU.
+    - Done 2026-12-15 (PR 52): Josh confirmed it works on the laptop.
 - [ ] File manager ability to select multiple files to copy, move, delete and to create and extract tar files.
 - [ ] Ability to overwrite an existing file of the same name when copying or moving. Should pop up and ask the user if they want to overwrite the existing file.
-- [ ] A scroll bar in the software store for a mouse without a scroll wheel.
+- [x] A scroll bar in the software store for a mouse without a scroll wheel.
     - In progress 2026-12-15 (PR 52): the list has a scroll bar (arrows, page clicks, drag the slider, hold to repeat). Checked in QEMU.
+    - Done 2026-12-15 (PR 52): Josh confirmed it works on the laptop.
 
 ### Software Store - New Software
 - [ ] Office (Word Processor, Spread Sheets)

@@ -122,7 +122,8 @@ hardware facts, pitfalls and the project's rules.
   Help, Run..., and Shut Down... with Shut down, Restart, or Close the
   desktop. Programs installed from the Store go in their own category,
   after a line below the built-in ones. Arrow keys, Enter and Esc work in
-  it.
+  it. Right-click a program in it for Open or Add to Desktop (the icon
+  goes in the first free place).
 - Run...: type a program name. Names starting with `nx` (graphical
   programs) start directly; anything else (`ls -l`, `vi notes.txt`) opens a
   Terminal and runs it there.
