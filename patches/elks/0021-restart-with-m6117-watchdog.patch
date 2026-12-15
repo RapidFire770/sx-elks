@@ -1,0 +1,134 @@
+SX-ELKS: Restart stopped in the BIOS again; restart with the chipset's watchdog
+
+Restart on the Book386 stopped again in the AMIBIOS after "Pri Master:
+20121107 CF 2GB", and the goodbye sound could ring on through it. Patches
+0014 (CF card interrupts back on) and 0018 (interrupt controllers back to
+the BIOS vectors) had fixed it once. A restart through the keyboard
+controller resets only the CPU, so every other chip keeps the state we
+left it in, and each new piece of hardware we use (FM sound, USB) is one
+more thing the BIOS may trip over.
+
+- reset-ibm.c: in protected mode, restart through the ALi M6117's
+  watchdog timer set to "system reset" (the reset the chipset makes at
+  power-on), 0.1 s after it starts. Its registers (0x37, 0x38, and the
+  count in 0x39-0x3B) are reached through ports 0x22/0x23 after writing
+  0xC5 to index 0x13 (M6117D data sheet, 4.1 and 4.10). The count is
+  written first; only if it reads back (an M6117) are 0x37/0x38 changed,
+  and their other bits are kept. If no reset comes within about 2 s,
+  they are put back and the keyboard controller reset follows as before.
+- reset-ibm.c: all 9 FM channels' keys off (port 0x388) before any
+  restart, in case only the CPU is reset.
+- Both helpers are far code: the real-mode kernel's near code is full.
+
+diff --git a/elks/arch/i86/kernel/reset-ibm.c b/elks/arch/i86/kernel/reset-ibm.c
+index 4f12aee4..1eebce72 100644
+--- a/elks/arch/i86/kernel/reset-ibm.c
++++ b/elks/arch/i86/kernel/reset-ibm.c
+@@ -1,4 +1,5 @@
+ #include <linuxmt/config.h>
++#include <linuxmt/init.h>
+ #include <linuxmt/kernel.h>
+ #include <linuxmt/genhd.h>
+ #include <linuxmt/ata.h>
+@@ -15,12 +16,93 @@ void ctrl_alt_del(void)
+     hard_reset_now();
+ }
+ 
++
++/*
++ * SX-ELKS: let go of the hardware the BIOS doesn't set up again on a
++ * restart, then restart the Book386 the way its power switch would.
++ *
++ * Restart through the keyboard controller resets only the CPU. The rest of
++ * the laptop keeps the state we left: the FM chip went on playing a note
++ * (Todo: "sound stuck on a note"), and the AMIBIOS stopped after "Pri
++ * Master: ... CF 2GB" again although patches 0014 and 0018 had put the CF
++ * card and the interrupt controllers back. Instead of chasing each piece,
++ * restart the whole machine: the ALi M6117 chipset has a watchdog timer
++ * that can give a "system reset", the reset the chipset makes at power-on.
++ *
++ * M6117 configuration registers: index port 0x22, data port 0x23, unlocked
++ * by writing 0xC5 to index 0x13. Watchdog (M6117D data sheet, 4.10):
++ * 0x39-0x3B a 24-bit count of 30.5 us ticks (byte 0 at 0x39); 0x37 bit 6
++ * runs it, bit 7 = 0 reads back the count set; 0x38 bits 7-4 = 1101 makes
++ * its timeout a system reset. Other bits of 0x37/0x38 are other things, so
++ * they are kept. A machine without an M6117 doesn't read the count back,
++ * and then 0x37/0x38 are never touched and the old way is used.
++ */
++#define M6117_INDEX     0x22
++#define M6117_DATA      0x23
++
++static void FARPROC m6117_out(unsigned char reg, unsigned char val)
++{
++    outb(reg, M6117_INDEX);
++    outb(val, M6117_DATA);
++}
++
++static unsigned char FARPROC m6117_in(unsigned char reg)
++{
++    outb(reg, M6117_INDEX);
++    return inb(M6117_DATA);
++}
++
++static void FARPROC m6117_watchdog_reset(void)
++{
++    unsigned char r37, r38;
++    unsigned int i, n;
++
++    m6117_out(0x13, 0xC5);                  /* unlock */
++    m6117_out(0x39, 0x5A);                  /* count 0x000C5A ticks: about 0.1 s */
++    m6117_out(0x3A, 0x0C);
++    m6117_out(0x3B, 0x00);
++    if (m6117_in(0x39) == 0x5A && m6117_in(0x3A) == 0x0C && m6117_in(0x3B) == 0x00) {
++        r37 = m6117_in(0x37);
++        r38 = m6117_in(0x38);
++        m6117_out(0x37, r37 & 0x3F);            /* stopped, so the count is loaded */
++        m6117_out(0x38, (r38 & 0x0F) | 0xD0);   /* on time out: system reset */
++        m6117_out(0x37, (r37 & 0x3F) | 0x40);   /* start it */
++        for (i = 0; i < 40; i++)                /* about 2 s, if it never comes */
++            for (n = 0; n < 50000; n++)
++                inb(0x80);
++        m6117_out(0x37, r37 & 0x3F);            /* it didn't: as it was */
++        m6117_out(0x38, r38);
++        m6117_out(0x37, r37);
++    }
++    m6117_out(0x13, 0x00);                  /* lock */
++}
++
++/*
++ * SX-ELKS: all 9 FM channels' keys off (OPL2/AdLib at 0x388), in case the
++ * reset below only reaches the CPU: otherwise a held note rings on through
++ * the BIOS. Harmless where there is no FM chip.
++ */
++static void FARPROC opl_keys_off(void)
++{
++    unsigned int ch, n;
++
++    for (ch = 0; ch < 9; ch++) {
++        outb(0xB0 + ch, 0x388);
++        for (n = 0; n < 6; n++)
++            inb(0x388);
++        outb(0, 0x389);
++        for (n = 0; n < 35; n++)
++            inb(0x388);
++    }
++}
++
+ void hard_reset_now(void)
+ {
+     clr_irq();              /* SX-ELKS: nothing may interrupt from here on */
+ #ifdef CONFIG_BLK_DEV_ATA_CF
+     ata_reboot_prep();      /* SX-ELKS: or the BIOS hangs reading the CF card */
+ #endif
++    opl_keys_off();         /* SX-ELKS: no note left ringing */
+ #ifdef CONFIG_286_PMODE
+     /*
+      * SX-ELKS: in protected mode the real mode jump below only faults.
+@@ -31,6 +113,7 @@ void hard_reset_now(void)
+     unsigned int n;
+ 
+     pic_bios_restore();     /* SX-ELKS: or the BIOS clock stops after the reset */
++    m6117_watchdog_reset(); /* SX-ELKS: a full restart; returns if no M6117 */
+     for (i = 0; i < 10; i++) {
+         for (n = 0; n < 0xFFFF && (inb(0x64) & 2); n++)
+             continue;

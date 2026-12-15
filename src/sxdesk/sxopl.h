@@ -8,7 +8,9 @@
  * needed. The chip is used in its OPL2 (AdLib) mode, which every OPL3
  * also has.
  *
- * The sounds are short "bell" notes that fade by themselves. A sequence
+ * The sounds are short "bell" notes that fade by themselves. Each note
+ * loads the bell into its channel first, because other programs (the
+ * Music Player) leave their own instruments there. A sequence
  * (the start-up tune) is played with short sleeps between its notes, so
  * keep sequences under half a second.
  *
@@ -129,15 +131,21 @@ static int opl_start(void)
 	opl_ready = -1;
 	if (!opl_detect())
 		return 0;
-	opl_write(1, 0x20);		/* allow waveform select */
-	opl_write(8, 0);
-	opl_write(0xbd, 0);		/* melodic mode */
-	for (ch = 0; ch < 9; ch++) {
+	for (ch = 0; ch < 9; ch++)
 		opl_write(0xb0 + ch, 0);	/* all keys off */
-		opl_bell(ch);
-	}
 	opl_ready = 1;
 	return 1;
+}
+
+/*
+ * Before each sound: put back the chip-wide settings. Another program (the
+ * Music Player) may have changed them, e.g. turned on the drum mode.
+ */
+static void opl_setup(void)
+{
+	opl_write(1, 0x20);		/* allow waveform select */
+	opl_write(8, 0);
+	opl_write(0xbd, 0);		/* melodic mode, no drums */
 }
 
 /* play a MIDI note number (60 = middle C) on the next free-ish channel */
@@ -153,6 +161,12 @@ static void opl_note(int note)
 	if (block > 7)
 		block = 7;
 	opl_write(0xb0 + ch, 0);	/* restart it if it still rings */
+	/*
+	 * Our bell again, every note: the Music Player leaves its own
+	 * instruments in the channels, held ones among them, and a held note
+	 * we never key off rang on until the power went (on Shut Down).
+	 */
+	opl_bell(ch);
 	opl_write(0xa0 + ch, f & 0xff);
 	opl_write(0xb0 + ch, 0x20 | (block << 2) | (f >> 8));
 }
@@ -204,6 +218,7 @@ static void snd_play_always(const char *name)
 			continue;
 		if (!opl_start())
 			return;
+		opl_setup();
 		for (k = 0; snd_list[i].notes[k] >= 0; k++)
 			if (snd_list[i].notes[k])
 				opl_note(snd_list[i].notes[k]);

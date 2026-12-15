@@ -217,6 +217,10 @@ desktop, `nxdsktop`, is still on the card.
   seen while the desktop is on screen.
 - Ctrl+Alt+Del restarts the computer with either Delete key, on the protected mode
   kernel too.
+- Restart (and `reboot`, Ctrl+Alt+Del) resets the whole laptop, the way turning it
+  off and on does, so the BIOS always starts cleanly.
+- No sound is left playing through Shut Down or Restart, even if the Music
+  Player was playing.
 - The touchpad (COM2) and an external PS/2 mouse work at the same time.
   `setmouse touchpad` or `setmouse ps2` limits the desktop to one of them;
   `setmouse both` goes back to the default. If no mouse can be opened the
@@ -256,7 +260,8 @@ desktop, `nxdsktop`, is still on the card.
   for it. Without the chip the desktop is just quiet.
 - `sxsound`: looks for the FM chip, says whether it is an OPL2 or OPL3 and
   plays a chord; `sxsound NAME` plays one of the desktop sounds (`sxsound
-  list` names them), even when they are turned off.
+  list` names them), even when they are turned off. `sxsound off` stops any
+  note still playing.
 - `usbinfo`: looks for the CH375B USB chip at port 0x260 (`usbinfo 0x250`
   tries another port, `usbinfo all` the ones other laptops use), prints its
   version, and with a USB stick plugged in, the stick's size and

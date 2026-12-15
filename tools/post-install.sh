@@ -89,7 +89,7 @@ if [ -n "${SX_STORE_OUT:-}" ] && [ -f "${SX_PKGBIN:-}/sxmusic" ]; then
     cp "$top"/src/sxmusic/songs/*.mid "$pkg/lib/"
     cp "$top/tools/pkg-icons/music32.txt" "$pkg/lib/icon32.txt"
     cp "$top/tools/pkg-icons/music16.txt" "$pkg/lib/icon16.txt"
-    printf 'id=music\nname=Music Player\nversion=1.0\nrun=sxmusic\nterm=no\ncategory=sound\nabout=Plays MIDI songs (.mid) on the sound chip\n' > "$pkg/app.txt"
+    printf 'id=music\nname=Music Player\nversion=1.1\nrun=sxmusic\nterm=no\ncategory=sound\nabout=Plays MIDI songs (.mid) on the sound chip\n' > "$pkg/app.txt"
     "$top/tools/mkpkg.sh" "$pkg" "$SX_STORE_OUT/music.tar"
     rm -rf "$pkg"
 fi

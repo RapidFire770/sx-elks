@@ -1,7 +1,8 @@
 #!/bin/sh
 # Book386 shutdown/reboot/poweroff wrapper.
 # Closes the Nano-X desktop first, so the screen goes back to text mode
-# (you see "System halted") and no stale /tmp/nxsock is left on the card.
+# (you see "System halted") and no stale /tmp/nxsock is left on the card,
+# and stops any note left playing on the FM chip.
 # The original ELKS program is /lib/shutdown.bin (patched by
 # patches/elks/0017 to stop all other programs before it unmounts).
 trap '' 1 2 15
@@ -16,6 +17,9 @@ ps | while read pid rest; do
 	esac
 done
 sleep 2
+# let go of any note still held on the FM chip (the goodbye sound has
+# faded by now; a program that died may have left one on)
+/bin/sxsound off >/dev/null 2>&1
 rm -f /tmp/nxsock
 echo "Shutting down..."
 exec /lib/shutdown.bin $how "$@"
