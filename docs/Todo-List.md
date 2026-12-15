@@ -7,10 +7,12 @@
     - Done 2026-12-13 (PR 38): the Terminal now handles colours like the text console (it ignored the "reset colours" codes). Big Clock is readable in QEMU and in all three Terminal looks; confirmed by Josh on the laptop with Big Clock and other programs.
 - [x] Calculator application does not accept keyboard input.
     - Done 2026-12-13 (PR 38): digits, . + - * / (keypad too), Enter or =, Backspace, Esc/Delete/C to clear. Checked in QEMU and confirmed by Josh on the laptop.
-- [ ] Sounds when going down for a shutdown or reboot can get stuck playing on a note until the system shuts off and gets powered off.
+- [x] Sounds when going down for a shutdown or reboot can get stuck playing on a note until the system shuts off and gets powered off.
     - In progress 2026-12-15 (PR 51): the Music Player held its notes when it was closed by Shut Down (seen in QEMU on the nightly: a note rang on to the end). It now lets them go however it ends, Shut Down stops any note left, and the desktop sounds use their own instrument again after the Music Player. Silent after Shut Down in QEMU. Josh: please try Shut Down and Restart while a song plays.
-- [ ] Reboot has broken at some point again after updates and gets stuck at that BIOS screen again (AMIBIOS, after "Pri Master: 20121107 CF 2GB").
+    - Done 2026-12-15 (PR 51): Josh confirmed on the laptop that no sound is left playing.
+- [x] Reboot has broken at some point again after updates and gets stuck at that BIOS screen again (AMIBIOS, after "Pri Master: 20121107 CF 2GB").
     - In progress 2026-12-15 (PR 51): Restart now resets the whole laptop through the M6117 chipset's watchdog (like switching it off and on) instead of only the processor, which left the other chips as they were. Checked in QEMU with a stand-in for the chipset, and that it falls back to the old way without one. Josh: please try Restart a few times on the laptop.
+    - Done 2026-12-15 (PR 51): Josh confirmed on the laptop that Restart works again.
 
 ## Features and Software:
 ### OS
@@ -54,13 +56,17 @@
 
 ### Needed before new software
 - [ ] Update all button in the software store if there are multiple updates available.
+    - In progress 2026-12-15 (PR 52): Update All button (and Ctrl+U) updates every program with a newer version; a waiting System Update is asked about first and done last. Checked in QEMU: 3 programs updated, Cancel on the System Update warning skipped it.
 - [ ] Button to delete a backup from the server or USB from the backup application.
 - [ ] To be able to scroll left and right in the text editor if the text leaves the screen.
 - [ ] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
 - [ ] Right clicking in the start menu to add icons to desktop.
 - [ ] Maximize button should work for the software store.
+    - In progress 2026-12-15 (PR 52): the Store can be maximized and resized; the list grows to fit. Checked in QEMU.
 - [ ] File manager ability to select multiple files to copy, move, delete and to create and extract tar files.
 - [ ] Ability to overwrite an existing file of the same name when copying or moving. Should pop up and ask the user if they want to overwrite the existing file.
+- [ ] A scroll bar in the software store for a mouse without a scroll wheel.
+    - In progress 2026-12-15 (PR 52): the list has a scroll bar (arrows, page clicks, drag the slider, hold to repeat). Checked in QEMU.
 
 ### Software Store - New Software
 - [ ] Office (Word Processor, Spread Sheets)

@@ -14,8 +14,14 @@
  * The System Update replaces the kernel too (on the protected-mode image),
  * so the Store warns first and asks the user to back up (warn_open).
  *
+ * Update All updates every installed program that has a newer version
+ * (the System Update last, after its warning).
+ *
+ * The window can be maximized or resized; the list takes the height left
+ * and has a scroll bar (sxscroll.h) for mice without a wheel.
+ *
  * Keys: Up/Down choose, Enter installs or updates, Delete removes,
- * Ctrl+R (or F5) reads the list again.
+ * Ctrl+U updates all, Ctrl+R (or F5) reads the list again.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,19 +63,24 @@
 #define C_WHITE		GR_RGB(255, 255, 255)
 #define C_NAVY		GR_RGB(0, 0, 128)
 
-#define WIN_W		480
-#define WIN_H		320
+/*
+ * The window starts 480 x 320 and can be maximized or resized: the list
+ * takes whatever height is left (rows), the columns keep to the right.
+ */
+#define START_W		480
+#define START_H		320
 #define TOP_H		30
 #define LIST_Y		TOP_H
 #define ROW_H		18
 #define HEAD_H		16
-#define ROWS		9
-#define LIST_H		(HEAD_H + 4 + ROWS * ROW_H)
+#define BELOW_H		104		/* about text, buttons, status bar */
+#define LIST_H		(HEAD_H + 4 + rows * ROW_H)
+#define ROWS_Y		(LIST_Y + 2 + HEAD_H)	/* the first row */
 #define ABOUT_Y		(LIST_Y + LIST_H + 4)
 #define BTN_Y		(ABOUT_Y + 36)
 #define BTN_W		80
 #define BTN_H		24
-#define STAT_Y		(WIN_H - 18)
+#define STAT_Y		(win_h - 18)
 
 #define MAXPKG		32
 
@@ -88,6 +99,7 @@ struct pkg {
 
 static struct pkg pkgs[MAXPKG + NCAT];	/* packages and headings */
 static int npkgs, sel, top;
+static int win_w = START_W, win_h = START_H, rows = 9;
 static char server[48];
 static char status[80];
 
@@ -203,6 +215,7 @@ static void button(GR_WINDOW_ID w, int x, int y, int wd, const char *label, int 
 }
 
 #include "sxnet.h"
+#include "sxscroll.h"
 
 static void set_status(const char *s);
 
@@ -346,6 +359,8 @@ static char *field(char *s, char *out, int max)
 }
 
 static void draw_all(void);
+static void draw_list(void);
+static void draw_bottom(void);
 
 /* list order: category, then the System Update, then name */
 static int pkg_cmp(const struct pkg *a, const struct pkg *b)
@@ -496,42 +511,42 @@ static void log_line(char *out, int max)
 
 static void warn_open(void);
 
-/* sure: the user has already said yes to the System Update warning */
-static void install_pkg(int sure)
+static int have_data(void)
 {
-	struct pkg *p;
-	char msg[80];
 	struct stat st, rs;
-	int fd, r;
 
-	if (sel < 0 || sel >= npkgs || pkgs[sel].hdr)
-		return;
-	p = &pkgs[sel];
-	if (p->installed && !has_update(p))
-		return;
 	if (stat("/", &rs) < 0 || stat(DATA, &st) < 0
 #ifdef ELKS
 	    || st.st_dev == rs.st_dev
 #endif
 	   ) {
 		set_status("No data partition on /data: tools/flash-card.sh adds one");
-		return;
+		return 0;
 	}
-	if (!sure && !strcmp(p->id, "system") && running_pm()) {
-		warn_open();
-		return;
-	}
+	return 1;
+}
+
+/*
+ * Download package i and install it; 0 if it worked. The status bar then
+ * has sxpkg's last line.
+ */
+static int install_one(int i)
+{
+	struct pkg *p = &pkgs[i];
+	char msg[80];
+	int fd, r;
+
 	fd = open(DOWNLOAD, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0) {
 		set_status("Can't write " DOWNLOAD);
-		return;
+		return -1;
 	}
 	r = http_get(p->file, fd, NULL, 0) < 0;
 	if (close(fd) < 0)
 		r = 1;
 	if (r) {
 		unlink(DOWNLOAD);
-		return;
+		return -1;
 	}
 	snprintf(msg, sizeof(msg), "%s %s...", p->installed ? "Updating" : "Installing", p->name);
 	set_status(msg);
@@ -540,12 +555,96 @@ static void install_pkg(int sure)
 	installed_version(p);
 	log_line(msg, sizeof(msg));
 	strcpy(status, r == 0 ? msg : msg[0] ? msg : "That didn't work.");
+	return r;
+}
+
+/* sure: the user has already said yes to the System Update warning */
+static void install_pkg(int sure)
+{
+	struct pkg *p;
+
+	if (sel < 0 || sel >= npkgs || pkgs[sel].hdr)
+		return;
+	p = &pkgs[sel];
+	if (p->installed && !has_update(p))
+		return;
+	if (!have_data())
+		return;
+	if (!sure && !strcmp(p->id, "system") && running_pm()) {
+		warn_open();
+		return;
+	}
+	install_one(sel);
 	draw_all();
 }
 
 static void install(void)
 {
 	install_pkg(0);
+}
+
+static int warn_all;		/* the System Update warning came from Update All */
+
+static int n_updates(void)
+{
+	int i, n = 0;
+
+	for (i = 0; i < npkgs; i++)
+		if (!pkgs[i].hdr && has_update(&pkgs[i]))
+			n++;
+	return n;
+}
+
+/*
+ * Update All: every installed program that has a newer version, the
+ * System Update last (it may replace the kernel; restart afterwards).
+ * sure: 0 = not asked yet, 1 = yes to the System Update warning, -1 = no
+ * (then the System Update is left out).
+ */
+static void update_all(int sure)
+{
+	int i, pass, k = 0, n = n_updates(), ok = 0, bad = 0, sys = 0;
+	char msg[80];
+
+	if (!n || !have_data())
+		return;
+	for (i = 0; i < npkgs; i++)
+		if (!pkgs[i].hdr && has_update(&pkgs[i]) && !strcmp(pkgs[i].id, "system"))
+			sys = 1;
+	if (sys && !sure && running_pm()) {
+		warn_all = 1;
+		warn_open();
+		return;
+	}
+	if (sys && sure < 0)
+		n--;
+	for (pass = 0; pass < 2; pass++)
+		for (i = 0; i < npkgs; i++) {
+			struct pkg *p = &pkgs[i];
+			int is_sys = !strcmp(p->id, "system");
+
+			if (p->hdr || !has_update(p) || is_sys != pass || (is_sys && sure < 0))
+				continue;
+			k++;
+			snprintf(msg, sizeof(msg), "Updating %d of %d: %s...", k, n, p->name);
+			set_status(msg);
+			if (install_one(i) == 0)
+				ok++;
+			else
+				bad++;
+			draw_list();
+			draw_bottom();
+			GrFlush();
+		}
+	if (!bad && sys && sure >= 0)
+		snprintf(status, sizeof(status), "Updated %d. Restart to finish the System Update.", ok);
+	else if (!bad && sys)
+		snprintf(status, sizeof(status), "Updated %d. The system was not updated.", ok);
+	else if (!bad)
+		snprintf(status, sizeof(status), "Updated %d program%s.", ok, ok == 1 ? "" : "s");
+	else
+		snprintf(status, sizeof(status), "Updated %d; %d didn't work (see %s)", ok, bad, LOG_FILE);
+	draw_all();
 }
 
 static void remove_pkg(void)
@@ -569,43 +668,60 @@ static void remove_pkg(void)
 
 /* ---------- the window ---------- */
 
-#define SRV_X		(WIN_W - 2 * BTN_W - 16)
-#define REF_X		(WIN_W - BTN_W - 8)
+#define SRV_X		(win_w - 2 * BTN_W - 16)
+#define REF_X		(win_w - BTN_W - 8)
 #define INST_X		8
 #define REM_X		(INST_X + BTN_W + 8)
+#define ALL_X		(REM_X + BTN_W + 8)
+#define ALL_W		96
 
 static void draw_top(void)
 {
 	char buf[64];
 
-	fill(win, C_FACE, 0, 0, WIN_W, TOP_H);
+	fill(win, C_FACE, 0, 0, win_w, TOP_H);
 	snprintf(buf, sizeof(buf), "Store: %s", server[0] ? server : "(no server set)");
 	text(win, C_BLACK, 8, (TOP_H - font_h) / 2, buf);
 	button(win, SRV_X, 3, BTN_W, "Server...", 1);
 	button(win, REF_X, 3, BTN_W, "Refresh", 1);
 }
 
-#define COL_VER		(WIN_W - 230)
-#define COL_SIZE	(WIN_W - 160)
-#define COL_STATE	(WIN_W - 110)
+#define LIST_R		(win_w - 2 - SB_W)	/* rows end here; the scroll bar */
+#define COL_VER		(LIST_R - 228)
+#define COL_SIZE	(LIST_R - 158)
+#define COL_STATE	(LIST_R - 108)
+
+/* the list's scroll bar as it is now */
+static struct sbar list_bar(void)
+{
+	struct sbar b;
+
+	b.x = LIST_R;
+	b.y = ROWS_Y;
+	b.h = rows * ROW_H;
+	b.n = npkgs;
+	b.shown = rows;
+	b.top = top;
+	return b;
+}
 
 static void draw_row(int i)
 {
-	int y = LIST_Y + 2 + HEAD_H + (i - top) * ROW_H;
+	int y = ROWS_Y + (i - top) * ROW_H;
 	struct pkg *p;
 	char buf[24];
 	GR_COLOR fg;
 
-	if (i < top || i >= top + ROWS)
+	if (i < top || i >= top + rows)
 		return;
-	fill(win, i == sel && i < npkgs ? C_NAVY : C_WHITE, 2, y, WIN_W - 4, ROW_H);
+	fill(win, i == sel && i < npkgs ? C_NAVY : C_WHITE, 2, y, LIST_R - 2, ROW_H);
 	if (i >= npkgs)
 		return;
 	p = &pkgs[i];
 	if (p->hdr) {			/* a category heading */
 		text(win, C_NAVY, 8, y + (ROW_H - font_h) / 2, p->name);
 		fill(win, C_DKGRAY, 8 + text_width(p->name) + 6, y + ROW_H / 2,
-		     WIN_W - 22 - text_width(p->name), 1);
+		     LIST_R - 20 - text_width(p->name), 1);
 		return;
 	}
 	fg = i == sel ? C_WHITE : C_BLACK;
@@ -628,7 +744,7 @@ static void draw_bottom(void)
 	struct pkg *p = sel < npkgs && !pkgs[sel].hdr ? &pkgs[sel] : NULL;
 	char buf[80];
 
-	fill(win, C_FACE, 0, ABOUT_Y, WIN_W, STAT_Y - ABOUT_Y);
+	fill(win, C_FACE, 0, ABOUT_Y, win_w, STAT_Y - ABOUT_Y);
 	if (p) {
 		if (p->installed && has_update(p))
 			snprintf(buf, sizeof(buf), "%s %s (installed: %s)", p->name, p->ver,
@@ -642,13 +758,14 @@ static void draw_bottom(void)
 	       p && (!p->installed || has_update(p)));
 	button(win, REM_X, BTN_Y, BTN_W, "Remove", p && p->installed &&
 	       strcmp(p->id, "system"));
+	button(win, ALL_X, BTN_Y, ALL_W, "Update All", n_updates() > 0);
 }
 
 static void draw_status(void)
 {
-	fill(win, C_FACE, 0, STAT_Y, WIN_W, WIN_H - STAT_Y);
-	sunken(win, 2, STAT_Y + 1, WIN_W - 4, WIN_H - STAT_Y - 2);
-	text(win, C_BLACK, 6, STAT_Y + (WIN_H - STAT_Y - font_h) / 2, status);
+	fill(win, C_FACE, 0, STAT_Y, win_w, win_h - STAT_Y);
+	sunken(win, 2, STAT_Y + 1, win_w - 4, win_h - STAT_Y - 2);
+	text(win, C_BLACK, 6, STAT_Y + (win_h - STAT_Y - font_h) / 2, status);
 }
 
 static void set_status(const char *s)
@@ -663,31 +780,63 @@ static void draw_list(void)
 {
 	int i;
 
-	sunken(win, 0, LIST_Y, WIN_W, LIST_H);
-	fill(win, C_FACE, 2, LIST_Y + 2, WIN_W - 4, HEAD_H);
+	sunken(win, 0, LIST_Y, win_w, LIST_H);
+	fill(win, C_FACE, 2, LIST_Y + 2, win_w - 4, HEAD_H);
 	raised(win, 2, LIST_Y + 2, COL_VER - 6, HEAD_H);
 	raised(win, COL_VER - 4, LIST_Y + 2, COL_SIZE - COL_VER, HEAD_H);
 	raised(win, COL_SIZE - 4, LIST_Y + 2, COL_STATE - COL_SIZE, HEAD_H);
-	raised(win, COL_STATE - 4, LIST_Y + 2, WIN_W - COL_STATE + 2, HEAD_H);
+	raised(win, COL_STATE - 4, LIST_Y + 2, win_w - COL_STATE + 2, HEAD_H);
+	if (in_paint(LIST_R, ROWS_Y, SB_W, rows * ROW_H)) {
+		struct sbar b = list_bar();
+
+		sb_draw(win, &b);
+	}
 	text(win, C_BLACK, 8, LIST_Y + 2 + (HEAD_H - font_h) / 2, "Program");
 	text(win, C_BLACK, COL_VER, LIST_Y + 2 + (HEAD_H - font_h) / 2, "Version");
 	text(win, C_BLACK, COL_SIZE, LIST_Y + 2 + (HEAD_H - font_h) / 2, "Size");
 	text(win, C_BLACK, COL_STATE, LIST_Y + 2 + (HEAD_H - font_h) / 2, "On this PC");
-	for (i = top; i < top + ROWS; i++)
-		if (in_paint(0, LIST_Y + 2 + HEAD_H + (i - top) * ROW_H, WIN_W, ROW_H))
+	for (i = top; i < top + rows; i++)
+		if (in_paint(0, ROWS_Y + (i - top) * ROW_H, LIST_R, ROW_H))
 			draw_row(i);
 }
 
 static void draw_all(void)
 {
-	if (in_paint(0, 0, WIN_W, TOP_H))
+	if (in_paint(0, 0, win_w, TOP_H))
 		draw_top();
-	if (in_paint(0, LIST_Y, WIN_W, LIST_H))
+	if (in_paint(0, LIST_Y, win_w, LIST_H))
 		draw_list();
-	if (in_paint(0, ABOUT_Y, WIN_W, STAT_Y - ABOUT_Y))
+	if (in_paint(0, ABOUT_Y, win_w, STAT_Y - ABOUT_Y))
 		draw_bottom();
-	if (in_paint(0, STAT_Y, WIN_W, WIN_H - STAT_Y))
+	if (in_paint(0, STAT_Y, win_w, win_h - STAT_Y))
 		draw_status();
+}
+
+/* show the list from row t on (the scroll bar and the wheel) */
+static void set_top(int t)
+{
+	if (t > npkgs - rows)
+		t = npkgs - rows;
+	if (t < 0)
+		t = 0;
+	if (t == top)
+		return;
+	top = t;
+	draw_list();
+}
+
+/* the window's size changed: how many rows fit now */
+static void layout(void)
+{
+	rows = (win_h - ROWS_Y - 4 - BELOW_H) / ROW_H;
+	if (rows < 3)
+		rows = 3;
+	if (sel >= top + rows)
+		top = sel - rows + 1;
+	if (top > npkgs - rows)
+		top = npkgs - rows;
+	if (top < 0)
+		top = 0;
 }
 
 static void select_row(int i)
@@ -711,8 +860,8 @@ static void select_row(int i)
 		top = sel;
 	if (sel == top && top > 0 && pkgs[top - 1].hdr)
 		top--;			/* show its heading too */
-	if (sel >= top + ROWS)
-		top = sel - ROWS + 1;
+	if (sel >= top + rows)
+		top = sel - rows + 1;
 	if (top != oldtop)
 		draw_list();
 	else {
@@ -775,7 +924,7 @@ static void dlg_draw(void)
 
 static void dlg_new(int w, int h)
 {
-	dlg = GrNewWindow(win, (WIN_W - w) / 2, (WIN_H - h) / 2, w, h, 0, C_FACE, 0);
+	dlg = GrNewWindow(win, (win_w - w) / 2, (win_h - h) / 2, w, h, 0, C_FACE, 0);
 	GrSelectEvents(dlg, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 	               GR_EVENT_MASK_BUTTON_UP);
 	GrMapWindow(dlg);
@@ -793,7 +942,10 @@ static void warn_done(int ok)
 	GrDestroyWindow(dlg);
 	dlg = 0;
 	dlg_warn = 0;
-	if (ok)
+	if (warn_all) {
+		warn_all = 0;
+		update_all(ok ? 1 : -1);
+	} else if (ok)
 		install_pkg(1);
 	else
 		set_status("The system was not updated.");
@@ -869,6 +1021,10 @@ static void dlg_click(int x, int y)
 
 /* ---------- input ---------- */
 
+#define WIN_EVENTS (GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
+	GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ | \
+	GR_EVENT_MASK_WHEEL | GR_EVENT_MASK_UPDATE)
+
 static int in_btn(int x, int y, int bx, int by)
 {
 	return x >= bx && x < bx + BTN_W && y >= by && y < by + BTN_H;
@@ -883,6 +1039,14 @@ static void click(GR_EVENT_BUTTON *e)
 		select_row(sel + ((e->changebuttons & GR_BUTTON_SCROLLUP) ? -1 : 1));
 		return;
 	}
+	if (x >= LIST_R && x < LIST_R + SB_W && y >= ROWS_Y && y < ROWS_Y + rows * ROW_H) {
+		struct sbar b = list_bar();
+
+		set_top(top + sb_press(&b, x, y));
+		if (sb_drag >= 0)		/* follow the mouse until released */
+			GrSelectEvents(win, WIN_EVENTS | GR_EVENT_MASK_MOUSE_MOTION);
+		return;
+	}
 	if (in_btn(x, y, SRV_X, 3))
 		dlg_open();
 	else if (in_btn(x, y, REF_X, 3))
@@ -891,8 +1055,10 @@ static void click(GR_EVENT_BUTTON *e)
 		install();
 	else if (in_btn(x, y, REM_X, BTN_Y))
 		remove_pkg();
-	else if (y >= LIST_Y + 2 + HEAD_H && y < LIST_Y + 2 + HEAD_H + ROWS * ROW_H) {
-		row = top + (y - LIST_Y - 2 - HEAD_H) / ROW_H;
+	else if (x >= ALL_X && x < ALL_X + ALL_W && y >= BTN_Y && y < BTN_Y + BTN_H)
+		update_all(0);
+	else if (x < LIST_R && y >= ROWS_Y && y < ROWS_Y + rows * ROW_H) {
+		row = top + (y - ROWS_Y) / ROW_H;
 		if (row >= npkgs || pkgs[row].hdr)
 			return;
 		if (row == last_row && e->time - last_time < 500) {
@@ -926,13 +1092,16 @@ static void key(int ch)
 	case MWKEY_F5: case 18:	/* Ctrl+R */
 		load_list();
 		break;
+	case 21:		/* Ctrl+U */
+		update_all(0);
+		break;
 	}
 }
 
 int main(int argc, char **argv)
 {
 	GR_EVENT ev;
-	int fd, n;
+	int fd, n, rep_n = 0;
 
 	fd = open(CONF_FILE, O_RDONLY);
 	if (fd >= 0) {
@@ -956,11 +1125,9 @@ int main(int argc, char **argv)
 		GrGetGCTextSize(gc, "Ay", 2, GR_TFASCII, &w, &h, &b);
 		font_h = h;
 	}
-	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "Store",
-	                    GR_ROOT_WINDOW_ID, -1, -1, WIN_W, WIN_H, C_FACE);
-	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-	               GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN |
-	               GR_EVENT_MASK_CLOSE_REQ | GR_EVENT_MASK_WHEEL);
+	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Store",
+	                    GR_ROOT_WINDOW_ID, -1, -1, win_w, win_h, C_FACE);
+	GrSelectEvents(win, WIN_EVENTS);
 	GrMapWindow(win);
 	GrSetFocus(win);
 	strcpy(status, "Reading the list from the store...");
@@ -977,13 +1144,35 @@ int main(int argc, char **argv)
 	load_list();
 
 	for (;;) {
-		if (ex_on)		/* exposures: paint once they have all come */
+		if (sb_rep)		/* a scroll arrow held: wait, then repeat */
+			GrGetNextEventTimeout(&ev, rep_n ? 50L : 350L);
+		else if (ex_on)		/* exposures: paint once they have all come */
 			GrGetNextEventTimeout(&ev, EXPOSE_WAIT);
 		else
 			GrGetNextEvent(&ev);
 		switch (ev.type) {
 		case GR_EVENT_TYPE_TIMEOUT:
+			if (sb_rep) {
+				rep_n++;
+				set_top(top + sb_rep);
+			}
 			expose_paint(draw_all);
+			break;
+		case GR_EVENT_TYPE_MOUSE_MOTION:
+			if (sb_drag >= 0) {
+				struct sbar b = list_bar();
+
+				set_top(sb_drag_top(&b, ev.mouse.y));
+			}
+			break;
+		case GR_EVENT_TYPE_UPDATE:
+			if (ev.update.wid == win && ev.update.utype == GR_UPDATE_SIZE &&
+			    (ev.update.width != win_w || ev.update.height != win_h)) {
+				win_w = ev.update.width;
+				win_h = ev.update.height;
+				layout();
+				GrClearWindow(win, GR_TRUE);	/* repaint it all */
+			}
 			break;
 		case GR_EVENT_TYPE_EXPOSURE:
 			if (ev.exposure.wid == win)
@@ -998,6 +1187,11 @@ int main(int argc, char **argv)
 				dlg_press(ev.button.x, ev.button.y);
 			break;
 		case GR_EVENT_TYPE_BUTTON_UP:
+			sb_rep = rep_n = 0;
+			if (sb_drag >= 0) {
+				sb_drag = -1;
+				GrSelectEvents(win, WIN_EVENTS);
+			}
 			if (dlg && ev.button.wid == dlg)
 				dlg_click(ev.button.x, ev.button.y);
 			break;
