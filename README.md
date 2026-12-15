@@ -309,6 +309,15 @@ network. It lists the programs by category, each with its version and size,
 and says which ones are installed or have an update; Install / Update /
 Remove use `sxpkg`.
 
+- **Update All** (or Ctrl+U) updates every installed program that has a
+  newer version, one after another. If a System Update is waiting too, it
+  asks about that one first and does it last; Cancel updates only the
+  programs.
+- The list has a scroll bar, so it works without a wheel mouse: click the
+  arrows, click above or below the slider for a page, or drag the slider.
+  Holding an arrow keeps scrolling.
+- Maximize (or drag the window's edge) shows more of the list at once.
+
 On the PC (needs Python 3):
 
 ```sh
