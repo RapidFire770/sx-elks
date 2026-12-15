@@ -25,6 +25,12 @@
  * an FM sound made for this player, plus a few drum sounds for MIDI
  * channel 10. Velocity and channel volume set the loudness; pitch bend
  * works (+-2 semitones).
+ *
+ * The bar under the list shows how far the song has got. Click it or drag
+ * its slider (or press Left/Right for 10 s) to jump: the song is read again
+ * from the start without sound ("dry") up to that point, so instruments,
+ * volumes and tempo are right when it plays on. The song's length comes
+ * from one dry read when it starts.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +62,12 @@
 #define ROWS		10
 #define LIST_Y		26
 #define LIST_H		(ROWS * ROW_H + 4)
-#define BTN_Y		(LIST_Y + LIST_H + 8)
+#define BAR_Y		(LIST_Y + LIST_H + 6)	/* the progress bar */
+#define BAR_H		18
+#define BAR_X		12
+#define BAR_W		(WIN_W - 24)
+#define KNOB_W		10
+#define BTN_Y		(BAR_Y + BAR_H + 6)
 #define BTN_W		90
 #define BTN_H		24
 #define STAT_Y		(BTN_Y + BTN_H + 8)
@@ -101,6 +112,8 @@ static int smpte;			/* the file gives times in frames */
 static unsigned long cur_tick, cur_us;	/* time of the last event played */
 static long start_ms;			/* clock when the song started */
 static int playing;
+static int dry;				/* reading ahead without sound (a jump) */
+static long total_ms;			/* the song's length */
 
 static int tget(struct track *t)
 {
@@ -358,7 +371,7 @@ static void note_on(int ch, int note, int velo)
 {
 	int v, best = -1, p, pitch = note;
 
-	if (opl_ready <= 0)
+	if (opl_ready <= 0 || dry)
 		return;
 	for (v = 0; v < 9; v++)		/* the same note again: restart it */
 		if (vc[v].ch == ch && vc[v].note == note) {
@@ -575,6 +588,36 @@ static long song_ms(void)
 }
 
 /*
+ * Go through the song without sound up to until_ms (programs, volumes and
+ * tempo changes still count), or to its end. Returns where it got to.
+ */
+static long dry_to(long until_ms)
+{
+	unsigned long until = (unsigned long)until_ms * 1000UL;
+
+	dry = 1;
+	for (;;) {
+		struct track *t = NULL;
+		unsigned long at;
+		int i;
+
+		for (i = 0; i < ntrk; i++)
+			if (trk[i].on && (!t || trk[i].tick < t->tick))
+				t = &trk[i];
+		if (!t)
+			break;
+		at = cur_us + ticks_us(t->tick - cur_tick);
+		if (at >= until)
+			break;
+		cur_us = at;
+		cur_tick = t->tick;
+		event(t);
+	}
+	dry = 0;
+	return (long)(cur_us / 1000);
+}
+
+/*
  * However the player ends, its notes must stop: the chip holds a note
  * until it is told to let go, through Shut Down and Restart too. exit()
  * comes from the Nano-X library when the server goes (Shut Down closes
@@ -744,11 +787,60 @@ static void draw_status(void)
 	if (playing) {
 		long s = song_ms() / 1000;
 
-		snprintf(buf, sizeof(buf), "%s  %ld:%02ld", status, s / 60, s % 60);
+		long t = total_ms / 1000;
+
+		if (s > t)
+			s = t;
+		snprintf(buf, sizeof(buf), "%s  %ld:%02ld / %ld:%02ld", status, s / 60, s % 60,
+		         t / 60, t % 60);
 		shown_sec = (int)s;
 	} else
 		strcpy(buf, status);
 	text(C_BLACK, 6, STAT_Y + (WIN_H - STAT_Y - 2 - font_h) / 2, buf);
+}
+
+/* the progress bar: a groove, blue as far as the song has got, a slider */
+static int bar_drag = -1;		/* the slider held: its x */
+static int shown_knob = -1;
+
+static int knob_x(void)
+{
+	long pos;
+
+	if (bar_drag >= 0)
+		return bar_drag;
+	if (!playing || total_ms <= 0)
+		return BAR_X;
+	pos = song_ms();
+	if (pos > total_ms)
+		pos = total_ms;
+	return BAR_X + (int)((long)(BAR_W - KNOB_W) * (pos / 100) / (total_ms / 100 + 1));
+}
+
+static void draw_bar(void)
+{
+	int kx = knob_x(), gy = BAR_Y + BAR_H / 2 - 2;
+
+	shown_knob = kx;
+	fill(C_FACE, 0, BAR_Y, WIN_W, BAR_H);
+	box3d(BAR_X, gy, BAR_W, 4, C_DKGRAY, C_WHITE);
+	fill(playing ? C_NAVY : C_FACE, BAR_X + 1, gy + 1, kx - BAR_X, 2);
+	if (!playing)
+		return;
+	fill(C_FACE, kx, BAR_Y, KNOB_W, BAR_H);
+	box3d(kx, BAR_Y, KNOB_W, BAR_H, C_WHITE, C_BLACK);
+	box3d(kx + 1, BAR_Y + 1, KNOB_W - 2, BAR_H - 2, C_FACE, C_DKGRAY);
+}
+
+/* the song time at x on the bar */
+static long bar_ms(int x)
+{
+	x -= BAR_X + KNOB_W / 2;
+	if (x < 0)
+		x = 0;
+	if (x > BAR_W - KNOB_W)
+		x = BAR_W - KNOB_W;
+	return (total_ms / 100) * x / (BAR_W - KNOB_W) * 100;
 }
 
 static void draw_buttons(void)
@@ -767,6 +859,8 @@ static void draw_all(void)
 	}
 	if (in_paint(0, LIST_Y, WIN_W, LIST_H))
 		draw_list();
+	if (in_paint(0, BAR_Y, WIN_W, BAR_H))
+		draw_bar();
 	if (in_paint(0, BTN_Y, WIN_W, BTN_H))
 		draw_buttons();
 	if (in_paint(0, STAT_Y, WIN_W, WIN_H - STAT_Y))
@@ -805,6 +899,8 @@ static void stop(const char *why)
 	if (old >= 0)
 		draw_row(old);
 	strcpy(status, why);
+	bar_drag = -1;
+	draw_bar();
 	draw_buttons();
 	draw_status();
 }
@@ -844,12 +940,43 @@ static void play(int i)
 		return;
 	}
 	midi_reset();
+	total_ms = dry_to(0x7fffffffL / 1000);	/* how long it is */
+	midi_open(path);
+	midi_reset();				/* back to the start's sounds */
+	bar_drag = -1;
 	cur = i;
 	playing = 1;
 	start_ms = now_ms();
 	snprintf(status, sizeof(status), "Playing %s", title);
 	draw_row(i);
+	draw_bar();
 	draw_buttons();
+	draw_status();
+}
+
+/* jump to ms into the playing song */
+static void seek(long ms)
+{
+	char path[160];
+
+	if (!playing || cur < 0)
+		return;
+	if (ms < 0)
+		ms = 0;
+	if (ms >= total_ms)
+		ms = total_ms - 500;
+	if (opl_ready > 0)
+		all_off();
+	song_path(path, sizeof(path), cur);
+	if (midi_open(path)) {
+		stop("The song can't be read any more.");
+		return;
+	}
+	midi_reset();
+	dry_to(ms);
+	start_ms = now_ms() - ms;
+	bar_drag = -1;
+	draw_bar();
 	draw_status();
 }
 
@@ -955,6 +1082,10 @@ static void load_songs(void)
 	}
 }
 
+#define WIN_EVENTS	(GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN | \
+			 GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | \
+			 GR_EVENT_MASK_CLOSE_REQ | GR_EVENT_MASK_WHEEL)
+
 static int in_rect(int x, int y, int rx, int ry, int rw, int rh)
 {
 	return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
@@ -971,7 +1102,18 @@ static void click(GR_EVENT_BUTTON *e)
 		select_row(sel + ((e->changebuttons & GR_BUTTON_SCROLLUP) ? -1 : 1));
 		return;
 	}
-	if (in_rect(x, y, 8, BTN_Y, BTN_W, BTN_H))
+	if (in_rect(x, y, BAR_X - 4, BAR_Y, BAR_W + 8, BAR_H)) {
+		if (!playing)
+			return;
+		/* hold the slider: it follows the mouse, the jump is on release */
+		bar_drag = x - KNOB_W / 2;
+		if (bar_drag < BAR_X)
+			bar_drag = BAR_X;
+		if (bar_drag > BAR_X + BAR_W - KNOB_W)
+			bar_drag = BAR_X + BAR_W - KNOB_W;
+		draw_bar();
+		GrSelectEvents(win, WIN_EVENTS | GR_EVENT_MASK_MOUSE_MOTION);
+	} else if (in_rect(x, y, 8, BTN_Y, BTN_W, BTN_H))
 		play(sel);
 	else if (in_rect(x, y, 8 + BTN_W + 8, BTN_Y, BTN_W, BTN_H))
 		stop("Stopped.");
@@ -1006,6 +1148,8 @@ static void key(int ch)
 	case MWKEY_ESCAPE: case 's':
 		stop("Stopped.");
 		break;
+	case MWKEY_LEFT:	seek(song_ms() - 10000L); break;
+	case MWKEY_RIGHT:	seek(song_ms() + 10000L); break;
 	case 'n':
 		if (nsong) {
 			select_row(((cur >= 0 ? cur : sel) + 1) % nsong);
@@ -1158,9 +1302,7 @@ int main(int argc, char **argv)
 	}
 	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "Music Player",
 	                    GR_ROOT_WINDOW_ID, -1, -1, WIN_W, WIN_H, C_FACE);
-	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-	               GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN |
-	               GR_EVENT_MASK_CLOSE_REQ | GR_EVENT_MASK_WHEEL);
+	GrSelectEvents(win, WIN_EVENTS);
 	GrMapWindow(win);
 	GrSetFocus(win);
 	strcpy(status, nsong ? "Pick a song and press Play." : "");
@@ -1186,6 +1328,8 @@ int main(int argc, char **argv)
 			}
 			if (song_ms() / 1000 != shown_sec)
 				draw_status();
+			if (knob_x() != shown_knob)
+				draw_bar();
 			/* wake for the next note, and each second for the clock */
 			if (wait > 1000 - song_ms() % 1000)
 				wait = 1000 - song_ms() % 1000;
@@ -1212,6 +1356,25 @@ int main(int argc, char **argv)
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN:
 			click(&ev.button);
+			break;
+		case GR_EVENT_TYPE_MOUSE_MOTION:
+			if (bar_drag >= 0) {
+				int x = ev.mouse.x - KNOB_W / 2;
+
+				if (x < BAR_X)
+					x = BAR_X;
+				if (x > BAR_X + BAR_W - KNOB_W)
+					x = BAR_X + BAR_W - KNOB_W;
+				if (x != bar_drag) {
+					bar_drag = x;
+					draw_bar();
+				}
+			}
+			break;
+		case GR_EVENT_TYPE_BUTTON_UP:
+			GrSelectEvents(win, WIN_EVENTS);	/* no more motion */
+			if (bar_drag >= 0)
+				seek(bar_ms(bar_drag + KNOB_W / 2));
 			break;
 		case GR_EVENT_TYPE_KEY_DOWN:
 			key(ev.keystroke.ch);

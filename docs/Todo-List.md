@@ -62,6 +62,7 @@
 - [ ] To be able to scroll left and right in the text editor if the text leaves the screen.
     - In progress 2026-12-15 (PR 53): the view follows the cursor past the right edge (in jumps of 8 columns) and there is a scroll bar under the text (arrows, page clicks, drag). Checked in QEMU with a file of long lines: End, typing past the edge, the arrows, the track and dragging.
 - [ ] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
+    - In progress 2026-12-15 (PR 54): a bar under the song list with a slider, and "0:12 / 0:33" in the status line. Click or drag to jump; Left/Right jump 10 s. Music Player 1.2 in the Store. Checked in QEMU: Right, Left and a drag all jump to the right time, and the sound goes on after each jump.
 - [ ] Right clicking in the start menu to add icons to desktop.
 - [ ] Maximize button should work for the software store.
     - In progress 2026-12-15 (PR 52): the Store can be maximized and resized; the list grows to fit. Checked in QEMU.
