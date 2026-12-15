@@ -64,6 +64,7 @@
 - [ ] A song progress bar in the music player for the user to see the progress and can click or drag to a position to go forward or back in a playing song.
     - In progress 2026-12-15 (PR 54): a bar under the song list with a slider, and "0:12 / 0:33" in the status line. Click or drag to jump; Left/Right jump 10 s. Music Player 1.2 in the Store. Checked in QEMU: Right, Left and a drag all jump to the right time, and the sound goes on after each jump.
 - [ ] Right clicking in the start menu to add icons to desktop.
+    - In progress 2026-12-15 (PR 55): right-click a program in the Start menu for Open or Add to Desktop ("On the Desktop already" if it has one); the icon goes in the first free place. Checked in QEMU with a built-in program (Tetris) and a Store one (pong).
 - [ ] Maximize button should work for the software store.
     - In progress 2026-12-15 (PR 52): the Store can be maximized and resized; the list grows to fit. Checked in QEMU.
 - [ ] File manager ability to select multiple files to copy, move, delete and to create and extract tar files.
