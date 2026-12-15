@@ -1,0 +1,81 @@
+SX-ELKS: Restart says on the screen how it resets the laptop
+
+Restart still hangs at the BIOS now and then on the Book386, and a photo of
+the hang can't tell whether the chipset watchdog reset it (patches/elks/0021)
+or whether it fell back to the keyboard controller. Restart now writes one
+line before it resets: "Restarting through the chipset's watchdog." (held
+for about a second so it can be read), or which reason sent it to the
+keyboard controller.
+
+printk can't be used here: its dmesg copy turns interrupts back on, and the
+PICs already point at the BIOS's vectors. kputs_noirq (far text, so the
+real-mode kernel's near code doesn't grow) writes to the console
+driver directly.
+
+diff --git a/elks/kernel/printk.c b/elks/kernel/printk.c
+--- a/elks/kernel/printk.c
++++ b/elks/kernel/printk.c
+@@ -33,6 +33,7 @@
+  */
+ 
+ #include <linuxmt/config.h>
++#include <linuxmt/init.h>
+ #include <linuxmt/mm.h>
+ #include <linuxmt/kernel.h>
+ #include <linuxmt/sched.h>
+@@ -84,6 +85,19 @@
+     else early_putchar(ch);
+ }
+ 
++/*
++ * SX-ELKS: write to the screen only, leaving interrupts as they are
++ * (kputchar's dmesg copy turns them on), for the last words at restart.
++ */
++void FARPROC kputs_noirq(const char *s)
++{
++    for (; *s && kputc; s++) {
++        if (*s == '\n')
++            (*kputc)(dev_console, '\r');
++        (*kputc)(dev_console, *s);
++    }
++}
++
+ static void kputs(const char *buf)
+ {
+     while (*buf)
+diff --git a/elks/arch/i86/kernel/reset-ibm.c b/elks/arch/i86/kernel/reset-ibm.c
+--- a/elks/arch/i86/kernel/reset-ibm.c
++++ b/elks/arch/i86/kernel/reset-ibm.c
+@@ -40,6 +40,9 @@
+ #define M6117_INDEX     0x22
+ #define M6117_DATA      0x23
+ 
++/* SX-ELKS: kernel/printk.c; writes to the screen with interrupts left off */
++extern void FARPROC kputs_noirq(const char *s);
++
+ static void FARPROC m6117_out(unsigned char reg, unsigned char val)
+ {
+     outb(reg, M6117_INDEX);
+@@ -62,6 +65,10 @@
+     m6117_out(0x3A, 0x0C);
+     m6117_out(0x3B, 0x00);
+     if (m6117_in(0x39) == 0x5A && m6117_in(0x3A) == 0x0C && m6117_in(0x3B) == 0x00) {
++        kputs_noirq("Restarting through the chipset's watchdog.\n");
++        for (i = 0; i < 20; i++)                /* about 1 s, to read it */
++            for (n = 0; n < 50000; n++)
++                inb(0x80);
+         r37 = m6117_in(0x37);
+         r38 = m6117_in(0x38);
+         m6117_out(0x37, r37 & 0x3F);            /* stopped, so the count is loaded */
+@@ -73,7 +80,10 @@
+         m6117_out(0x37, r37 & 0x3F);            /* it didn't: as it was */
+         m6117_out(0x38, r38);
+         m6117_out(0x37, r37);
+-    }
++        kputs_noirq("The watchdog didn't restart it: ");
++    } else
++        kputs_noirq("No chipset watchdog: ");
++    kputs_noirq("restarting through the keyboard controller.\n");
+     m6117_out(0x13, 0x00);                  /* lock */
+ }
+ 
