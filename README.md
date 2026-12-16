@@ -1,3 +1,5 @@
+This repo has been archived due to performance issues with the desktop environment. A new project has been started under [SX-LINUX](https://github.com/RapidFire770/sx-linux)
+
 # SX-ELKS
 
 ELKS with a Nano-X desktop, made for the Book386, a pocket laptop with a
